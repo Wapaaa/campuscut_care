@@ -1,0 +1,17 @@
+{
+  "name": "campuscut-care-backend",
+  "version": "1.0.0",
+  "description": "Backend API Express + MySQL 8 Spatial untuk CampusCut & Care (UBB Balunijuk & Pangkalpinang)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mysql2": "^3.12.0"
+  }
+}
