@@ -28,7 +28,8 @@ cd campuscut_care
 
 - Peta Leaflet untuk menjelajah Pop-Up Booth dan zona layanan geospasial.
 - Pemesanan `BOOTH` atau `HOME_SERVICE`, dengan pemeriksaan lokasi dan jadwal WIB.
-- Slot booking 30 menit dengan durasi layanan 60 menit, mengikuti jam operasional booth dan ketersediaan Capster.
+- Slot booking 30 menit dengan durasi layanan 60 menit, mengikuti jam operasional booth dan ketersediaan Capster; setiap Capster ditugaskan ke satu booth.
+- Customer Home-Service dapat memilih Capster yang masih tersedia pada slot. Ongkir dihitung dari jarak lokasi Customer ke booth tugas Capster, sementara booking di booth otomatis memakai Capster tetap lokasi itu.
 - Dashboard Customer dan Capster, status pesanan, ringkasan biaya, serta tautan/copy konfirmasi WhatsApp.
 - Login Customer tanpa akun (nama dan nomor HP) serta login Capster dengan nama dan password angka; endpoint operasional Capster memakai token sesi.
 
@@ -41,6 +42,8 @@ Backend menggunakan MySQL 8 dengan data spasial. Tabel utama yang dipakai melipu
 - Home-Service: **Rp2.000/km**, dengan ongkos minimum **Rp2.000**; total dihitung backend berdasarkan jarak booth dan lokasi pelanggan.
 
 Pastikan schema MySQL yang dipakai sesuai dengan tabel runtime backend. [Panduan Backend](./backend/README.md) memuat login, migrasi aditif, dan konfigurasi; jangan menganggap `backend/database.sql` sebagai migrasi untuk database aktif.
+
+Untuk menyiapkan tiga Capster dan relasi booth, jalankan migrasi `backend/migrations/003_stylist_booth_assignments.sql`, tugaskan akun Capster lama dengan `backend/scripts/assign-stylist-booth.js`, lalu buat akun yang belum ada melalui `backend/scripts/create-stylist.js`. Langkah lengkap dan query verifikasi ada di [Panduan Backend](./backend/README.md#tiga-capster-dan-penugasan-booth). Migrasi dan provisioning dijalankan secara lokal oleh administrator; password tidak perlu dibagikan.
 
 ## Menjalankan secara Lokal
 
@@ -93,4 +96,11 @@ npm run dev
 
 ## Login Capster
 
-Masuk sebagai Customer menggunakan nama dan nomor HP (tanpa OTP). Untuk Capster, gunakan password numerik 8-64 digit (bukan PIN pendek); jalankan migrasi aditif dan set `AUTH_TOKEN_SECRET` sesuai panduan di [backend/README.md](./backend/README.md), lalu atur password dengan skrip terminal `backend/scripts/set-stylist-password.js`. Jangan simpan password atau secret di repository.
+Masuk sebagai Customer menggunakan nama dan nomor HP (tanpa OTP). Capster login dengan nama akun dan password numerik 8-64 digit. Password lama tidak dapat ditampilkan karena yang tersimpan di database adalah hash; jika lupa, admin dapat menyetel password baru secara lokal:
+
+```powershell
+Set-Location 'C:\laragon\www\campuscut_care\backend'
+node .\scripts\set-stylist-password.js 08xxxxxxxxxx
+```
+
+Ganti nomor contoh dengan nomor HP akun Capster. Masukkan password baru dua kali saat diminta; input dimask dan password plaintext tidak disimpan. Setelah reset, login dengan nama akun dan password baru. Lihat [panduan Backend](./backend/README.md#login-customer-dan-capster) untuk konfigurasi autentikasi dan detail lebih lanjut. Jangan simpan password atau secret di repository.

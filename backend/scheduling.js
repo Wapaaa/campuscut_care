@@ -139,6 +139,15 @@ function hasBookingOverlap(scheduledAt, existingBookings) {
   });
 }
 
+function getAvailableStylistIds(scheduledAt, stylistIds, bookings) {
+  return stylistIds.filter((stylistId) =>
+    !hasBookingOverlap(
+      scheduledAt,
+      bookings.filter((booking) => booking.stylist_id === stylistId)
+    )
+  );
+}
+
 function getJakartaDayBounds(date) {
   if (!parseDate(date)) throw new Error('Tanggal harus berformat YYYY-MM-DD.');
   const start = wibDateTimeToEpochSeconds(date, 0);
@@ -158,6 +167,7 @@ module.exports = {
   createSlots,
   getJakartaDateParts,
   getJakartaDayBounds,
+  getAvailableStylistIds,
   hasBookingOverlap,
   isValidSlot,
   parseBoothHours,

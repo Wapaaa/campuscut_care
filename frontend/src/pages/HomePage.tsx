@@ -5,11 +5,13 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { GeoMap } from '../components/GeoMap';
+import { SkeletonBlock } from '../components/SkeletonBlock';
 import type { Booth, ServiceZone } from '../types';
 
 interface HomePageProps {
   booths: Booth[];
   zones: ServiceZone[];
+  loadingBooths: boolean;
   onStartBooking: (defaultBoothId?: number) => void;
   onGoToOrders: () => void;
 }
@@ -17,6 +19,7 @@ interface HomePageProps {
 export function HomePage({
   booths,
   zones,
+  loadingBooths,
   onStartBooking,
   onGoToOrders
 }: HomePageProps) {
@@ -44,7 +47,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={() => onStartBooking()}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/25 transition hover:bg-emerald-400"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/25 transition hover:bg-emerald-400 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
               >
                 Pesan Layanan Sekarang
                 <ArrowRight className="h-4 w-4" />
@@ -52,7 +55,7 @@ export function HomePage({
               <button
                 type="button"
                 onClick={onGoToOrders}
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/80 px-5 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-900/80 px-5 py-3 text-sm font-semibold text-slate-200 transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
               >
                 Lihat Manajemen Pesanan
               </button>
@@ -100,13 +103,23 @@ export function HomePage({
             </span>
           </div>
 
-          <GeoMap
-            booths={booths}
-            zones={zones}
-            serviceMode="BOOTH"
-            interactive={false}
-            heightClass="h-[340px] sm:h-[390px]"
-          />
+          {loadingBooths ? (
+            <div
+              role="status"
+              aria-label="Memuat peta booth"
+              className="rounded-2xl border border-slate-800 bg-slate-900 p-3"
+            >
+              <SkeletonBlock className="h-[340px] w-full sm:h-[390px]" />
+            </div>
+          ) : (
+            <GeoMap
+              booths={booths}
+              zones={zones}
+              serviceMode="BOOTH"
+              interactive={false}
+              heightClass="h-[340px] sm:h-[390px]"
+            />
+          )}
         </div>
 
         <div className="space-y-4 lg:col-span-5">
@@ -118,38 +131,51 @@ export function HomePage({
           </div>
 
           <div className="space-y-3">
-            {booths.map((booth) => (
-              <div
-                key={booth.id}
-                className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 transition hover:border-emerald-500/40"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
-                      <MapPin className="h-3 w-3" />
-                      {booth.area_tag}
-                    </span>
-                    <h3 className="text-sm font-bold text-white">{booth.name}</h3>
-                    <p className="text-xs leading-relaxed text-slate-400">{booth.address}</p>
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs">
-                  <div className="space-y-0.5">
-                    <p className="text-slate-300">Jam: {booth.open_hours}</p>
-                    <p className="font-mono text-[11px] text-slate-500">
-                      [{booth.latitude.toFixed(4)}, {booth.longitude.toFixed(4)}]
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onStartBooking(booth.id)}
-                    className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
+            {loadingBooths
+              ? Array.from({ length: 3 }, (_, index) => (
+                  <div
+                    key={`booth-skeleton-${index}`}
+                    className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+                    aria-hidden="true"
                   >
-                    Pesan di Sini
-                  </button>
-                </div>
-              </div>
-            ))}
+                    <SkeletonBlock className="h-5 w-32" />
+                    <SkeletonBlock className="h-4 w-48" />
+                    <SkeletonBlock className="h-3 w-4/5" />
+                    <SkeletonBlock className="h-8 w-full" />
+                  </div>
+                ))
+              : booths.map((booth) => (
+                  <div
+                    key={booth.id}
+                    className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 transition hover:-translate-y-0.5 hover:border-emerald-500/40 active:scale-[0.99]"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                          <MapPin className="h-3 w-3" />
+                          {booth.area_tag}
+                        </span>
+                        <h3 className="text-sm font-bold text-white">{booth.name}</h3>
+                        <p className="text-xs leading-relaxed text-slate-400">{booth.address}</p>
+                      </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-xs">
+                      <div className="space-y-0.5">
+                        <p className="text-slate-300">Jam: {booth.open_hours}</p>
+                        <p className="font-mono text-[11px] text-slate-500">
+                          [{booth.latitude.toFixed(4)}, {booth.longitude.toFixed(4)}]
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onStartBooking(booth.id)}
+                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500 hover:text-slate-950"
+                      >
+                        Pesan di Sini
+                      </button>
+                    </div>
+                  </div>
+                ))}
           </div>
 
           <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">

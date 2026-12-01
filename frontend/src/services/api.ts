@@ -69,6 +69,7 @@ export async function fetchBookingAvailability(
     date: string;
     time_zone: string;
     slot_duration_minutes: number;
+    booth: { id: number; name: string };
     slots: BookingSlot[];
   }>(response);
 }

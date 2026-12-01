@@ -80,6 +80,16 @@ export interface BookingSlot {
   label: string;
   available: boolean;
   available_capsters: number;
+  capsters: AvailableStylist[];
+}
+
+export interface AvailableStylist {
+  stylist_id: number;
+  stylist_name: string;
+  booth_id: number;
+  booth_name: string;
+  distance_km: number;
+  delivery_fee: number;
 }
 
 export interface BookingAvailabilityRequest {
@@ -95,6 +105,7 @@ export interface CreateBookingPayload {
   customer_phone: string;
   service_mode: ServiceMode;
   service_type: string;
+  stylist_id: number;
   scheduled_at: number;
   booth_id?: number;
   latitude?: number;

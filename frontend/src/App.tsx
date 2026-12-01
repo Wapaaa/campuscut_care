@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
+import { Footer } from './components/Footer';
 import { Navbar } from './components/Navbar';
 import { BookingPage } from './pages/BookingPage';
 import { HomePage } from './pages/HomePage';
@@ -79,6 +80,7 @@ export function App() {
   const [zones, setZones] = useState<ServiceZone[]>(DEFAULT_ZONES);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [loadingBooths, setLoadingBooths] = useState(true);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [dataError, setDataError] = useState<string | null>(null);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
@@ -87,6 +89,7 @@ export function App() {
   const loadData = useCallback(async () => {
     if (!session) return;
     setLoadingOrders(true);
+    setLoadingBooths(true);
     setDataError(null);
     try {
       await fetchApiHealth();
@@ -98,6 +101,7 @@ export function App() {
           ? `Backend/MySQL belum siap: ${error.message}`
           : 'Tidak dapat menjangkau backend di localhost:5000.'
       );
+      setLoadingBooths(false);
       setLoadingOrders(false);
       return;
     }
@@ -130,6 +134,7 @@ export function App() {
       }
       setDataError(getDataErrorMessage(error));
     } finally {
+      setLoadingBooths(false);
       setLoadingOrders(false);
     }
   }, [session]);
@@ -217,46 +222,56 @@ export function App() {
           </div>
         )}
 
-        {activePage === 'home' && (
-          <HomePage
-            booths={booths}
-            zones={zones}
-            onStartBooking={handleStartBooking}
-            onGoToOrders={() => handleNavigate('orders')}
-          />
-        )}
-
-        {activePage === 'booking' && (
-          session.role === 'CUSTOMER' && (
-            <BookingPage
+        <div key={activePage} className="page-enter">
+          {activePage === 'home' && (
+            <HomePage
               booths={booths}
               zones={zones}
-              initialBoothId={initialBoothId}
-              customerProfile={session}
-              onBookingCreated={(newOrder) => {
-                setOrders((prev) => [newOrder, ...prev]);
-                setApiOnline(true);
-              }}
+              loadingBooths={loadingBooths}
+              onStartBooking={handleStartBooking}
+              onGoToOrders={() => handleNavigate('orders')}
             />
-          )
-        )}
+          )}
 
-        {activePage === 'orders' && (
-          <OrdersPage
-            orders={orders}
-            loading={loadingOrders}
-            canManage={session.role === 'STYLIST'}
-            metricsReady={apiOnline === true && !loadingOrders && !dataError}
-            authToken={session.role === 'STYLIST' ? session.token : undefined}
-            onRefresh={() => void loadData()}
-            onOrderUpdated={(updated) =>
-              setOrders((prev) =>
-                prev.map((item) => (item.id === updated.id ? updated : item))
-              )
-            }
-          />
-        )}
+          {activePage === 'booking' && (
+            session.role === 'CUSTOMER' && (
+              <BookingPage
+                booths={booths}
+                zones={zones}
+                initialBoothId={initialBoothId}
+                customerProfile={session}
+                onBookingCreated={(newOrder) => {
+                  setOrders((prev) => [newOrder, ...prev]);
+                  setApiOnline(true);
+                }}
+              />
+            )
+          )}
+
+          {activePage === 'orders' && (
+            <OrdersPage
+              orders={orders}
+              loading={loadingOrders}
+              canManage={session.role === 'STYLIST'}
+              metricsReady={apiOnline === true && !loadingOrders && !dataError}
+              authToken={session.role === 'STYLIST' ? session.token : undefined}
+              onRefresh={() => void loadData()}
+              onOrderUpdated={(updated) =>
+                setOrders((prev) =>
+                  prev.map((item) => (item.id === updated.id ? updated : item))
+                )
+              }
+            />
+          )}
+        </div>
       </main>
+      <Footer
+        activePage={activePage}
+        role={session.role}
+        booths={booths}
+        zones={zones}
+        onNavigate={handleNavigate}
+      />
     </div>
   );
 }

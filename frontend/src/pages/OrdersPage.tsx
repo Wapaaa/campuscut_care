@@ -14,6 +14,7 @@ import {
   XCircle
 } from 'lucide-react';
 import { updateOrderStatus } from '../services/api';
+import { SkeletonBlock } from '../components/SkeletonBlock';
 import type { Order, OrderStatus } from '../types';
 import { formatRupiah } from '../utils/geo';
 import {
@@ -61,6 +62,42 @@ function StatusBadge({ status }: { status: OrderStatus }) {
       <Clock className="h-3 w-3" />
       PENDING
     </span>
+  );
+}
+
+function OrderListSkeleton() {
+  return (
+    <div role="status" aria-label="Memuat daftar pesanan">
+      <span className="sr-only">Memuat daftar pesanan...</span>
+      <div className="hidden overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/75 p-4 lg:block">
+        <div className="space-y-4">
+          {Array.from({ length: 5 }, (_, index) => (
+            <div key={index} className="grid grid-cols-6 gap-4 border-b border-slate-800/70 pb-4">
+              <SkeletonBlock className="h-10 w-full" />
+              <SkeletonBlock className="h-10 w-full" />
+              <SkeletonBlock className="h-10 w-full" />
+              <SkeletonBlock className="h-10 w-full" />
+              <SkeletonBlock className="h-10 w-full" />
+              <SkeletonBlock className="h-10 w-full" />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="grid gap-4 lg:hidden">
+        {Array.from({ length: 3 }, (_, index) => (
+          <div
+            key={index}
+            className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+            aria-hidden="true"
+          >
+            <SkeletonBlock className="h-4 w-28" />
+            <SkeletonBlock className="h-5 w-44" />
+            <SkeletonBlock className="h-20 w-full" />
+            <SkeletonBlock className="h-9 w-36" />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -255,7 +292,9 @@ export function OrdersPage({
         </div>
       )}
 
-      {filteredOrders.length === 0 ? (
+      {loading && orders.length === 0 ? (
+        <OrderListSkeleton />
+      ) : filteredOrders.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
           <p className="text-sm font-semibold text-slate-300">
             {loading ? 'Memuat daftar pesanan...' : 'Belum ada pesanan pada filter ini.'}
@@ -412,7 +451,7 @@ export function OrdersPage({
               return (
                 <div
                   key={order.id}
-                  className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+                  className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/75 p-4 transition hover:border-slate-700 active:scale-[0.995]"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>

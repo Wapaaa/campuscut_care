@@ -8,7 +8,9 @@ import {
   Home,
   Loader2,
   MapPin,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   Navigation,
   Scissors,
   Store
@@ -52,9 +54,11 @@ const SERVICE_TYPES = [
 ];
 
 const QUICK_KOS_PRESETS: { label: string; coords: LatLng }[] = [
-  { label: 'Sekitar Kos UBB Balunijuk', coords: { lat: -2.0912, lng: 106.1088 } },
-  { label: 'Jl. Depati Hamzah Pangkalpinang', coords: { lat: -2.1335, lng: 106.1185 } },
-  { label: 'Sekitar Taman Merdeka', coords: { lat: -2.1268, lng: 106.1112 } }
+  { label: 'Gerbang Utama UBB', coords: { lat: -2.0865, lng: 106.1042 } },
+  { label: 'Asrama Mahasiswa UBB', coords: { lat: -2.0912, lng: 106.1088 } },
+  { label: 'Simpang Gabek', coords: { lat: -2.1042, lng: 106.1045 } },
+  { label: 'Selindung', coords: { lat: -2.0844899, lng: 106.1110236 } },
+  { label: 'Pusat Kota Pangkalpinang', coords: { lat: -2.1268, lng: 106.1112 } }
 ];
 
 function getTodayWibDate(): string {
@@ -80,6 +84,7 @@ export function BookingPage({
   const [scheduleDate, setScheduleDate] = useState(getTodayWibDate);
   const [slots, setSlots] = useState<BookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
+  const [selectedStylistId, setSelectedStylistId] = useState<number | null>(null);
   const [availabilityLoading, setAvailabilityLoading] = useState(true);
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [availabilityReloadCount, setAvailabilityReloadCount] = useState(0);
@@ -88,23 +93,38 @@ export function BookingPage({
     initialBoothId || booths[0]?.id || 1
   );
   const [customerPin, setCustomerPin] = useState<LatLng>(DEFAULT_KOS_PIN);
+  const [mapExpanded, setMapExpanded] = useState(false);
   const [addressDetail, setAddressDetail] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successOrder, setSuccessOrder] = useState<Order | null>(null);
 
-  const pricing = useMemo(
+  const selectedSlotDetails = slots.find((slot) => slot.scheduled_at === selectedSlot);
+  const selectedStylist = selectedSlotDetails?.capsters.find(
+    (stylist) => stylist.stylist_id === selectedStylistId
+  );
+  const pricingEstimate = useMemo(
     () =>
       calculateServicePricing(
         serviceMode,
         customerPin,
         booths,
         zones,
-        selectedBoothId
+        selectedBoothId,
+        serviceMode === 'HOME_SERVICE' ? selectedStylist?.booth_id : undefined
       ),
-    [serviceMode, customerPin, booths, zones, selectedBoothId]
+    [serviceMode, customerPin, booths, zones, selectedBoothId, selectedStylist?.booth_id]
   );
+  const pricing =
+    serviceMode === 'HOME_SERVICE' && selectedStylist
+      ? {
+          ...pricingEstimate,
+          distanceKm: selectedStylist.distance_km,
+          deliveryFee: selectedStylist.delivery_fee,
+          totalPrice: pricingEstimate.basePrice + selectedStylist.delivery_fee
+        }
+      : pricingEstimate;
 
   const isOutOfZone = serviceMode === 'HOME_SERVICE' && !pricing.insideZone;
   const businessWhatsAppLink = successOrder
@@ -119,8 +139,9 @@ export function BookingPage({
     let active = true;
     setSlots([]);
     setSelectedSlot(null);
+    setSelectedStylistId(null);
     setAvailabilityError(null);
-    if (serviceMode === 'HOME_SERVICE' && (isOutOfZone || !pricing.nearestBooth)) {
+    if (serviceMode === 'HOME_SERVICE' && (isOutOfZone || booths.length === 0)) {
       setAvailabilityLoading(false);
       return () => {
         active = false;
@@ -167,7 +188,7 @@ export function BookingPage({
     customerPin.lat,
     customerPin.lng,
     isOutOfZone,
-    pricing.nearestBooth,
+    booths.length,
     availabilityReloadCount
   ]);
 
@@ -232,8 +253,13 @@ export function BookingPage({
       }
     }
 
-    if (!selectedSlot || !slots.some((slot) => slot.scheduled_at === selectedSlot && slot.available)) {
+    const activeSlot = slots.find((slot) => slot.scheduled_at === selectedSlot);
+    if (!activeSlot?.available) {
       setErrorMessage('Pilih slot WIB yang masih tersedia sebelum mengirim pesanan.');
+      return;
+    }
+    if (!selectedStylist || !activeSlot.capsters.some((stylist) => stylist.stylist_id === selectedStylistId)) {
+      setErrorMessage('Pilih Capster yang masih tersedia pada slot tersebut.');
       return;
     }
 
@@ -244,8 +270,9 @@ export function BookingPage({
         customer_phone: customerPhone.trim(),
         service_mode: serviceMode,
         service_type: serviceType,
-        scheduled_at: selectedSlot,
-        booth_id: serviceMode === 'BOOTH' ? selectedBoothId : pricing.nearestBooth?.id,
+        stylist_id: selectedStylist.stylist_id,
+        scheduled_at: activeSlot.scheduled_at,
+        booth_id: serviceMode === 'BOOTH' ? selectedBoothId : undefined,
         latitude: serviceMode === 'HOME_SERVICE' ? customerPin.lat : undefined,
         longitude: serviceMode === 'HOME_SERVICE' ? customerPin.lng : undefined,
         address_detail: addressDetail.trim() || undefined,
@@ -272,8 +299,8 @@ export function BookingPage({
       <div>
         <h1 className="text-2xl font-extrabold tracking-tight text-white">Pesan Layanan</h1>
         <p className="mt-1 text-sm text-slate-400">
-          Atur mode layanan, tentukan titik kos pada peta interaktif, dan lihat kalkulasi tarif
-          Haversine secara real-time.
+          Atur mode layanan, pilih jadwal dan Capster, lalu lihat ongkir Home-Service berdasarkan
+          booth tugas Capster tersebut.
         </p>
       </div>
 
@@ -484,9 +511,16 @@ export function BookingPage({
                   required
                   value={selectedSlot || ''}
                   disabled={availabilityLoading || slots.length === 0 || Boolean(availabilityError)}
-                  onChange={(event) =>
-                    setSelectedSlot(event.target.value ? Number(event.target.value) : null)
-                  }
+                  onChange={(event) => {
+                    const nextSlot = event.target.value ? Number(event.target.value) : null;
+                    const nextSlotDetails = slots.find((slot) => slot.scheduled_at === nextSlot);
+                    setSelectedSlot(nextSlot);
+                    setSelectedStylistId(
+                      serviceMode === 'BOOTH'
+                        ? nextSlotDetails?.capsters[0]?.stylist_id ?? null
+                        : null
+                    );
+                  }}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none disabled:opacity-60"
                 >
                   <option value="">
@@ -544,6 +578,52 @@ export function BookingPage({
             </p>
           </section>
 
+          {serviceMode === 'HOME_SERVICE' ? (
+            <div>
+              <label
+                htmlFor="stylist_id"
+                className="mb-1.5 block text-xs font-medium text-slate-300"
+              >
+                Pilih Capster yang Tersedia
+              </label>
+              <select
+                id="stylist_id"
+                required
+                value={selectedStylistId || ''}
+                disabled={!selectedSlotDetails?.capsters.length}
+                onChange={(event) =>
+                  setSelectedStylistId(
+                    event.target.value ? Number(event.target.value) : null
+                  )
+                }
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-60"
+              >
+                <option value="">
+                  {selectedSlotDetails?.capsters.length
+                    ? 'Pilih Capster'
+                    : 'Pilih slot untuk melihat Capster'}
+                </option>
+                {selectedSlotDetails?.capsters.map((stylist) => (
+                  <option key={stylist.stylist_id} value={stylist.stylist_id}>
+                    {stylist.stylist_name} — {stylist.booth_name} •{' '}
+                    {stylist.distance_km.toFixed(2)} km • {formatRupiah(stylist.delivery_fee)}
+                  </option>
+                ))}
+              </select>
+              {selectedStylist && (
+                <p className="mt-1.5 text-xs text-emerald-300">
+                  Ongkir dihitung dari booth Capster yang dipilih.
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 px-3.5 py-3 text-xs text-sky-200">
+              {selectedStylist
+                ? `Capster booth: ${selectedStylist.stylist_name}`
+                : 'Pilih slot untuk melihat Capster tetap yang bertugas di booth ini.'}
+            </div>
+          )}
+
           {serviceMode === 'BOOTH' ? (
             <div>
               <label
@@ -588,12 +668,16 @@ export function BookingPage({
                     key={preset.label}
                     type="button"
                     onClick={() => setCustomerPin(preset.coords)}
-                    className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-emerald-500/40 hover:text-emerald-300"
+                    className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-300 transition hover:border-emerald-500/50 hover:bg-emerald-500/10 hover:text-emerald-200 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
                   >
                     {preset.label}
                   </button>
                 ))}
               </div>
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Titik pintasan adalah perkiraan. Geser pin atau klik peta untuk menyesuaikan lokasi
+                tepat sebelum memesan.
+              </p>
 
               <div className="grid grid-cols-2 gap-2 font-mono text-xs">
                 <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-slate-300">
@@ -602,6 +686,31 @@ export function BookingPage({
                 <div className="rounded-lg border border-slate-800 bg-slate-900/90 px-2.5 py-1.5 text-slate-300">
                   Lng: {customerPin.lng.toFixed(5)}
                 </div>
+              </div>
+
+              <div
+                role="status"
+                aria-live="polite"
+                className={`rounded-xl border px-3 py-2.5 text-xs ${
+                  isOutOfZone
+                    ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+                    : 'border-emerald-500/25 bg-emerald-500/5 text-emerald-200'
+                }`}
+              >
+                <p className="font-semibold">
+                  {isOutOfZone
+                    ? 'Pin berada di luar zona layanan aktif.'
+                    : `Pin berada di zona ${pricing.insideZone?.zone_name || 'layanan aktif'}.`}
+                </p>
+                {pricing.nearestBooth && (
+                  <p className="mt-1 text-slate-300">
+                    Jarak garis lurus ke {selectedStylist?.booth_name || pricing.nearestBooth.name}:{' '}
+                    <span className="font-mono font-semibold">
+                      {pricing.distanceKm.toFixed(2)} km
+                    </span>
+                    {' · '}estimasi ongkir {formatRupiah(pricing.deliveryFee)}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -638,49 +747,66 @@ export function BookingPage({
             />
           </div>
 
-          {/* Ringkasan Tarif Otomatis */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Kalkulasi Tarif Otomatis
-              </span>
+          <section
+            aria-label="Rincian biaya pemesanan"
+            className="overflow-hidden rounded-2xl border border-emerald-500/25 bg-slate-950/95 shadow-lg shadow-emerald-950/20"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-white">
+                  Rincian Biaya
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">Estimasi sebelum konfirmasi</p>
+              </div>
               {pricing.nearestBooth && (
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-300">
                   <Navigation className="h-3 w-3" />
                   {pricing.nearestBooth.area_tag}
                 </span>
               )}
             </div>
 
-            <div className="space-y-2 text-xs sm:text-sm">
-              <div className="flex justify-between text-slate-300">
-                <span>Booth Penugasan</span>
-                <span className="max-w-[60%] truncate text-right font-medium text-white">
-                  {pricing.nearestBooth?.name || '-'}
+            <div className="space-y-3 px-4 py-4 text-sm">
+              <div className="flex items-start justify-between gap-4 text-slate-300">
+                <span>
+                  Tarif dasar layanan
+                  <span className="mt-0.5 block text-[11px] text-slate-500">
+                    {serviceType}
+                  </span>
+                </span>
+                <span className="shrink-0 font-medium text-white">
+                  {formatRupiah(pricing.basePrice)}
                 </span>
               </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Jarak (Haversine)</span>
-                <span className="font-mono font-semibold text-emerald-300">
+              <div className="flex items-start justify-between gap-4 text-slate-300">
+                <span>
+                  Ongkir jarak Haversine
+                  <span className="mt-0.5 block text-[11px] text-slate-500">
+                    {serviceMode === 'HOME_SERVICE'
+                      ? `${pricing.distanceKm.toFixed(2)} km · Rp2.000/km, minimum Rp2.000`
+                      : 'Kunjungan langsung ke booth'}
+                  </span>
+                </span>
+                <span className="shrink-0 font-medium text-white">
                   {serviceMode === 'HOME_SERVICE'
-                    ? `${pricing.distanceKm.toFixed(2)} km`
-                    : '0.00 km (Di Booth)'}
+                    ? formatRupiah(pricing.deliveryFee)
+                    : 'Gratis'}
                 </span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Biaya Dasar Layanan</span>
-                <span>{formatRupiah(pricing.basePrice)}</span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Ongkir (Rp 2.000/km, min. Rp 2.000)</span>
-                <span>{formatRupiah(pricing.deliveryFee)}</span>
-              </div>
-              <div className="flex items-center justify-between border-t border-slate-800 pt-2.5 text-base font-extrabold text-white">
-                <span>Total Tarif</span>
-                <span className="text-emerald-400">{formatRupiah(pricing.totalPrice)}</span>
               </div>
             </div>
-          </div>
+
+            <div className="border-t border-dashed border-slate-700 px-4 py-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-bold text-slate-200">Total Biaya</span>
+                <span className="text-xl font-extrabold tracking-tight text-emerald-300">
+                  {formatRupiah(pricing.totalPrice)}
+                </span>
+              </div>
+              <p className="mt-1 text-right text-[10px] text-slate-500">
+                Tarif final divalidasi kembali oleh server.
+              </p>
+            </div>
+          </section>
 
           {isOutOfZone && (
             <div className="flex items-start gap-2.5 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-200">
@@ -726,21 +852,43 @@ export function BookingPage({
               </h2>
               <p className="text-xs text-slate-400">
                 {serviceMode === 'HOME_SERVICE'
-                  ? 'Garis putus-putus menampilkan rute Haversine otomatis ke booth aktif terdekat.'
+                  ? selectedStylist
+                    ? `Garis putus-putus menunjukkan jarak ke booth ${selectedStylist.booth_name}.`
+                    : 'Pilih jadwal dan Capster untuk melihat booth asal serta ongkir yang sesuai.'
                   : 'Mode Datang ke Pop-Up Booth bebas biaya ongkir.'}
               </p>
             </div>
-            {serviceMode === 'HOME_SERVICE' && (
-              <span
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                  pricing.insideZone
-                    ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
-                    : 'border border-rose-500/30 bg-rose-500/15 text-rose-300'
-                }`}
+            <div className="flex items-center gap-2">
+              {serviceMode === 'HOME_SERVICE' && (
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                    pricing.insideZone
+                      ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+                      : 'border border-rose-500/30 bg-rose-500/15 text-rose-300'
+                  }`}
+                >
+                  {pricing.insideZone ? pricing.insideZone.zone_name : 'Di Luar Zona'}
+                </span>
+              )}
+              <button
+                type="button"
+                aria-pressed={mapExpanded}
+                onClick={() => setMapExpanded((expanded) => !expanded)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-emerald-500/40 hover:text-emerald-300 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 md:hidden"
               >
-                {pricing.insideZone ? pricing.insideZone.zone_name : 'Di Luar Zona'}
-              </span>
-            )}
+                {mapExpanded ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    Ringkas
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    Perbesar
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           <GeoMap
@@ -757,7 +905,11 @@ export function BookingPage({
               setErrorMessage(null);
             }}
             onBoothSelect={(id) => setSelectedBoothId(id)}
-            heightClass="h-[420px] sm:h-[520px] lg:h-[620px]"
+            heightClass={
+              mapExpanded
+                ? 'h-[70vh] min-h-[320px] max-h-[800px] sm:h-[70vh] md:h-[520px] lg:h-[620px]'
+                : 'h-[280px] sm:h-[520px] lg:h-[620px]'
+            }
           />
         </div>
       </div>

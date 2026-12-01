@@ -111,7 +111,8 @@ export function calculateServicePricing(
   customerPin: LatLng,
   booths: Booth[],
   zones: ServiceZone[],
-  selectedBoothId: number
+  selectedBoothId: number,
+  homeServiceBoothId?: number
 ): PriceCalculation {
   const activeBooths = booths.filter((b) => b.is_active);
   if (activeBooths.length === 0) {
@@ -138,21 +139,24 @@ export function calculateServicePricing(
     };
   }
 
-  let nearestBooth = activeBooths[0];
+  const assignedBooth = activeBooths.find((booth) => booth.id === homeServiceBoothId);
+  let nearestBooth = assignedBooth || activeBooths[0];
   let minDistance = calculateHaversineKm(customerPin, {
     lat: nearestBooth.latitude,
     lng: nearestBooth.longitude
   });
 
-  for (let i = 1; i < activeBooths.length; i += 1) {
-    const booth = activeBooths[i];
-    const dist = calculateHaversineKm(customerPin, {
-      lat: booth.latitude,
-      lng: booth.longitude
-    });
-    if (dist < minDistance) {
-      minDistance = dist;
-      nearestBooth = booth;
+  if (!assignedBooth) {
+    for (let i = 1; i < activeBooths.length; i += 1) {
+      const booth = activeBooths[i];
+      const dist = calculateHaversineKm(customerPin, {
+        lat: booth.latitude,
+        lng: booth.longitude
+      });
+      if (dist < minDistance) {
+        minDistance = dist;
+        nearestBooth = booth;
+      }
     }
   }
 

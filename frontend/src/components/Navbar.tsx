@@ -4,7 +4,6 @@ import {
   Home,
   Loader2,
   LogOut,
-  Scissors,
   Wifi,
   WifiOff
 } from 'lucide-react';
@@ -47,9 +46,12 @@ export function Navbar({
             onClick={() => onNavigate('home')}
             className="flex items-center gap-3 text-left transition-opacity hover:opacity-90"
           >
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-slate-950 shadow-lg shadow-emerald-500/20">
-              <Scissors className="h-5 w-5" />
-            </div>
+            <img
+              src="/logo.svg"
+              alt=""
+              aria-hidden="true"
+              className="h-10 w-10 rounded-xl object-contain shadow-lg shadow-emerald-500/20"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-base font-bold tracking-tight text-white sm:text-lg">

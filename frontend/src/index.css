@@ -8,6 +8,51 @@
   }
 }
 
+@keyframes skeleton-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background-color: #0f172a;
+  background-image: linear-gradient(
+    100deg,
+    #0f172a 20%,
+    #1e293b 42%,
+    #334155 50%,
+    #1e293b 58%,
+    #0f172a 80%
+  );
+  background-size: 220% 100%;
+  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter {
+  animation: page-enter 220ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer,
+  .page-enter {
+    animation: none;
+  }
+}
+
 /* Dark theme styling for Leaflet & OpenStreetMap tiles */
 .campuscut-map .leaflet-tile-pane {
   filter: invert(100%) hue-rotate(180deg) brightness(93%) contrast(92%) saturate(85%);

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Loader2, Scissors, ShieldCheck, UserRound } from 'lucide-react';
+import { Loader2, ShieldCheck, UserRound } from 'lucide-react';
 import type { AppSession, StylistSession } from '../types';
 import { normalizeIndonesianPhone } from '../utils/phone';
 
@@ -65,9 +65,12 @@ export function LoginPage({ onSessionStart, onStylistLogin, notice }: LoginPageP
     <main className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-10 text-slate-100">
       <section className="w-full max-w-lg rounded-3xl border border-slate-800 bg-slate-900/80 p-6 shadow-2xl sm:p-8">
         <div className="mb-7 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500 text-slate-950">
-            <Scissors className="h-7 w-7" />
-          </div>
+          <img
+            src="/logo.svg"
+            alt=""
+            aria-hidden="true"
+            className="mx-auto h-14 w-14 rounded-2xl object-contain"
+          />
           <h1 className="mt-4 text-2xl font-extrabold text-white">CampusCut &amp; Care</h1>
           <p className="mt-1 text-sm text-slate-400">Masuk tanpa email</p>
         </div>

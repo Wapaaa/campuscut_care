@@ -17,9 +17,9 @@ const {
   MAX_MYSQL_TIMESTAMP_SECONDS,
   SLOT_DURATION_SECONDS,
   createSlots,
+  getAvailableStylistIds,
   getJakartaDateParts,
   getJakartaDayBounds,
-  hasBookingOverlap,
   isValidSlot
 } = require('./scheduling');
 
@@ -224,15 +224,70 @@ function mapOrderRow(row) {
   };
 }
 
-async function getEligibleStylists(connection, lockRows = false) {
-  const suffix = lockRows ? ' FOR UPDATE' : '';
-  const [rows] = await connection.query(
-    `SELECT user_id
-     FROM users
-     WHERE role = 'STYLIST' AND access_pin_hash IS NOT NULL AND access_pin_hash <> ''
-     ORDER BY user_id${suffix}`
+async function getEligibleStylists(connection, options = {}) {
+  const { boothId, customerPointWkt, lockRows = false, stylistId } = options;
+  const conditions = [
+    "u.role = 'STYLIST'",
+    "u.access_pin_hash IS NOT NULL",
+    "u.access_pin_hash <> ''",
+    'b.is_active = 1',
+    "pb.status = 'ACTIVE'"
+  ];
+  const params = [];
+  const distanceExpression = customerPointWkt
+    ? `ROUND(
+         ST_Distance_Sphere(
+           b.location,
+           ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+         ) / 1000,
+         2
+       )`
+    : '0';
+  if (customerPointWkt) params.push(customerPointWkt);
+  if (Number.isInteger(boothId)) {
+    conditions.push('sb.booth_id = ?');
+    params.push(boothId);
+  }
+  if (Number.isInteger(stylistId)) {
+    conditions.push('u.user_id = ?');
+    params.push(stylistId);
+  }
+
+  const [rows] = await connection.execute(
+    `SELECT
+       u.user_id AS stylist_id,
+       u.full_name AS stylist_name,
+       u.phone_number AS stylist_phone,
+       sb.booth_id,
+       b.name AS booth_name,
+       b.area_tag AS booth_area_tag,
+       b.address AS booth_address,
+       b.open_hours,
+       ST_Latitude(b.location) AS booth_latitude,
+       ST_Longitude(b.location) AS booth_longitude,
+       ${distanceExpression} AS distance_km
+     FROM stylist_booths sb
+     INNER JOIN users u ON u.user_id = sb.stylist_id
+     INNER JOIN booths b ON b.id = sb.booth_id
+     INNER JOIN popup_booths pb ON pb.booth_id = b.id
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY sb.booth_id ASC, u.user_id ASC${lockRows ? ' FOR UPDATE' : ''}`,
+    params
   );
-  return rows.map((row) => Number(row.user_id));
+  return rows.map((row) => ({
+    ...row,
+    stylist_id: Number(row.stylist_id),
+    booth_id: Number(row.booth_id),
+    id: Number(row.booth_id),
+    name: row.booth_name,
+    area_tag: row.booth_area_tag,
+    address: row.booth_address,
+    latitude: Number(row.booth_latitude),
+    longitude: Number(row.booth_longitude),
+    booth_latitude: Number(row.booth_latitude),
+    booth_longitude: Number(row.booth_longitude),
+    distance_km: Number(row.distance_km || 0)
+  }));
 }
 
 async function getStylistBookings(connection, stylistIds, date) {
@@ -256,15 +311,6 @@ async function getStylistBookings(connection, stylistIds, date) {
     scheduled_at: Number(row.scheduled_at),
     status: row.status
   }));
-}
-
-function getAvailableStylistIds(slotStart, stylistIds, bookings) {
-  return stylistIds.filter((stylistId) =>
-    !hasBookingOverlap(
-      slotStart,
-      bookings.filter((booking) => booking.stylist_id === stylistId)
-    )
-  );
 }
 
 app.get('/api/health', async (_req, res) => {
@@ -362,10 +408,11 @@ app.get('/api/booths', async (_req, res) => {
          open_hours,
          ST_Latitude(location) AS latitude,
          ST_Longitude(location) AS longitude,
-         is_active
-       FROM booths
-       WHERE is_active = 1
-       ORDER BY id ASC`
+         b.is_active
+       FROM booths b
+       INNER JOIN popup_booths pb ON pb.booth_id = b.id AND pb.status = 'ACTIVE'
+       WHERE b.is_active = 1
+       ORDER BY b.id ASC`
     );
 
     const [zoneRows] = await pool.execute(
@@ -438,27 +485,35 @@ app.get('/api/availability', async (req, res) => {
     }
 
     connection = await pool.getConnection();
-    let boothRows;
+    let boothId;
+    let customerPointWkt = null;
+    let candidates;
     if (serviceMode === 'BOOTH') {
-      const boothId = Number.parseInt(req.query?.booth_id, 10);
+      boothId = Number.parseInt(req.query?.booth_id, 10);
       if (!Number.isInteger(boothId) || boothId <= 0) {
         return res.status(400).json({ message: 'Pilihan Pop-Up Booth tidak valid.' });
       }
-      [boothRows] = await connection.execute(
-        `SELECT b.id, b.name, b.open_hours
+      const [boothRows] = await connection.execute(
+        `SELECT b.id
          FROM booths b
          INNER JOIN popup_booths pb ON pb.booth_id = b.id AND pb.status = 'ACTIVE'
          WHERE b.id = ? AND b.is_active = 1
          LIMIT 1`,
         [boothId]
       );
+      if (boothRows.length === 0) {
+        return res.status(404).json({
+          message: 'Pop-Up Booth tidak ditemukan atau sedang nonaktif.'
+        });
+      }
+      candidates = await getEligibleStylists(connection, { boothId });
     } else {
       const latitude = parseCoordinate(req.query?.latitude, -90, 90);
       const longitude = parseCoordinate(req.query?.longitude, -180, 180);
       if (latitude === null || longitude === null) {
         return res.status(400).json({ message: 'Koordinat lokasi kos tidak valid.' });
       }
-      const customerPointWkt = `POINT(${longitude} ${latitude})`;
+      customerPointWkt = `POINT(${longitude} ${latitude})`;
       const [zoneMatches] = await connection.execute(
         `SELECT zone_id
          FROM service_zones
@@ -472,58 +527,89 @@ app.get('/api/availability', async (req, res) => {
           message: 'Lokasi berada di luar zona layanan aktif.'
         });
       }
-      [boothRows] = await connection.execute(
-        `SELECT b.id, b.name, b.open_hours
-         FROM booths b
-         INNER JOIN popup_booths pb ON pb.booth_id = b.id AND pb.status = 'ACTIVE'
-         WHERE b.is_active = 1
-         ORDER BY ST_Distance_Sphere(
-           b.location,
-           ST_GeomFromText(?, 4326, 'axis-order=long-lat')
-         ) ASC
-         LIMIT 1`,
-        [customerPointWkt]
-      );
+      candidates = await getEligibleStylists(connection, { customerPointWkt });
     }
 
-    if (boothRows.length === 0) {
-      return res.status(404).json({
+    if (candidates.length === 0) {
+      return res.status(503).json({
         message:
           serviceMode === 'BOOTH'
-            ? 'Pop-Up Booth tidak ditemukan atau sedang nonaktif.'
-            : 'Belum ada Pop-Up Booth aktif yang tersedia.'
+            ? 'Booth ini belum memiliki Capster yang ditugaskan.'
+            : 'Belum ada Capster aktif yang terhubung ke booth layanan.'
       });
     }
 
-    let slots;
-    try {
-      slots = createSlots(date, boothRows[0].open_hours);
-    } catch (error) {
-      console.error('Invalid booth operating hours:', error.message);
-      return res.status(503).json({
-        message: 'Format jam operasional booth belum dapat digunakan untuk penjadwalan.'
-      });
+    const slotsByStart = new Map();
+    for (const candidate of candidates) {
+      let candidateSlots;
+      try {
+        candidateSlots = createSlots(date, candidate.open_hours);
+      } catch (error) {
+        console.error(
+          `Invalid operating hours for booth ${candidate.booth_id}:`,
+          error.message
+        );
+        return res.status(503).json({
+          message: 'Format jam operasional booth belum dapat digunakan untuk penjadwalan.'
+        });
+      }
+      for (const slot of candidateSlots) {
+        let entry = slotsByStart.get(slot.scheduled_at);
+        if (!entry) {
+          entry = { ...slot, candidates: [] };
+          slotsByStart.set(slot.scheduled_at, entry);
+        }
+        entry.candidates.push(candidate);
+      }
     }
 
-    const stylistIds = await getEligibleStylists(connection);
+    const stylistIds = candidates.map((candidate) => candidate.stylist_id);
     const bookings = await getStylistBookings(connection, stylistIds, date);
-    const availableSlots = slots.map((slot) => {
-      const availableStylists = getAvailableStylistIds(
-        slot.scheduled_at,
-        stylistIds,
-        bookings
-      );
-      return {
-        ...slot,
-        available: availableStylists.length > 0,
-        available_capsters: availableStylists.length
-      };
-    });
+    const availableSlots = [...slotsByStart.values()]
+      .sort((left, right) => left.scheduled_at - right.scheduled_at)
+      .map((slot) => {
+        const availableIds = new Set(
+          getAvailableStylistIds(
+            slot.scheduled_at,
+            slot.candidates.map((candidate) => candidate.stylist_id),
+            bookings
+          )
+        );
+        const availableStylists = slot.candidates
+          .filter((candidate) => availableIds.has(candidate.stylist_id))
+          .map((candidate) => ({
+            stylist_id: candidate.stylist_id,
+            stylist_name: candidate.stylist_name,
+            booth_id: candidate.booth_id,
+            booth_name: candidate.booth_name,
+            distance_km: candidate.distance_km,
+            delivery_fee:
+              serviceMode === 'HOME_SERVICE'
+                ? Math.max(
+                    MIN_DELIVERY_FEE,
+                    Math.round(candidate.distance_km * RATE_PER_KM)
+                  )
+                : 0
+          }));
+        return {
+          scheduled_at: slot.scheduled_at,
+          ends_at: slot.ends_at,
+          label: slot.label,
+          available: availableStylists.length > 0,
+          available_capsters: availableStylists.length,
+          capsters: availableStylists
+        };
+      });
+
+    const displayBooth =
+      serviceMode === 'BOOTH'
+        ? candidates[0]
+        : [...candidates].sort((left, right) => left.distance_km - right.distance_km)[0];
 
     return res.json({
       date,
       time_zone: 'Asia/Jakarta',
-      booth: { id: Number(boothRows[0].id), name: boothRows[0].name },
+      booth: { id: displayBooth.booth_id, name: displayBooth.booth_name },
       slot_duration_minutes: SLOT_DURATION_SECONDS / 60,
       slots: availableSlots
     });
@@ -597,6 +683,7 @@ app.post('/api/bookings', async (req, res) => {
     const addressDetail = sanitizeText(req.body?.address_detail, 100);
     const notes = sanitizeText(req.body?.notes, 300);
     const scheduledAt = req.body?.scheduled_at;
+    const requestedStylistId = Number.parseInt(req.body?.stylist_id, 10);
 
     if (customerName.length < 2) {
       return res.status(400).json({ message: 'Nama pelanggan minimal 2 karakter.' });
@@ -614,6 +701,10 @@ app.post('/api/bookings', async (req, res) => {
         .json({ message: 'Mode layanan harus HOME_SERVICE atau BOOTH.' });
     }
 
+    if (!Number.isInteger(requestedStylistId) || requestedStylistId <= 0) {
+      return res.status(400).json({ message: 'Pilih Capster yang tersedia.' });
+    }
+
     if (
       !Number.isSafeInteger(scheduledAt) ||
       scheduledAt <= 0 ||
@@ -622,12 +713,9 @@ app.post('/api/bookings', async (req, res) => {
       return res.status(400).json({ message: 'Pilih slot layanan yang tersedia.' });
     }
 
-    let selectedBooth = null;
+    let requestedBoothId = null;
     let zoneId = null;
     let zoneName = null;
-    let distanceKm = 0;
-    let deliveryFee = 0;
-    let totalPrice = BASE_SERVICE_PRICE;
     let customerPointWkt = null;
 
     if (serviceMode === 'HOME_SERVICE') {
@@ -647,7 +735,7 @@ app.post('/api/bookings', async (req, res) => {
       customerPointWkt = `POINT(${longitude} ${latitude})`;
 
       const [zoneMatches] = await pool.execute(
-        `SELECT zone_id AS id, zone_name, extra_transport_fee
+        `SELECT zone_id AS id, zone_name
          FROM service_zones
          WHERE ST_Contains(boundary, ST_GeomFromText(?, 4326, 'axis-order=long-lat'))
          LIMIT 1`,
@@ -664,69 +752,11 @@ app.post('/api/bookings', async (req, res) => {
 
       zoneId = Number(zoneMatches[0].id);
       zoneName = zoneMatches[0].zone_name;
-
-      const [nearestBooths] = await pool.execute(
-        `SELECT
-           b.id,
-           b.name,
-           b.area_tag,
-          b.open_hours,
-           ST_Latitude(b.location) AS latitude,
-           ST_Longitude(b.location) AS longitude,
-           ROUND(
-             ST_Distance_Sphere(
-               b.location,
-               ST_GeomFromText(?, 4326, 'axis-order=long-lat')
-             ) / 1000,
-             2
-           ) AS distance_km
-         FROM booths b
-         INNER JOIN popup_booths pb ON pb.booth_id = b.id AND pb.status = 'ACTIVE'
-         WHERE b.is_active = 1
-         ORDER BY distance_km ASC
-         LIMIT 1`,
-        [customerPointWkt]
-      );
-
-      if (nearestBooths.length === 0) {
-        return res
-          .status(503)
-          .json({ message: 'Belum ada Pop-Up Booth aktif yang tersedia.' });
-      }
-
-      selectedBooth = nearestBooths[0];
-      distanceKm = Number(selectedBooth.distance_km || 0);
-      deliveryFee = Math.max(MIN_DELIVERY_FEE, Math.round(distanceKm * RATE_PER_KM));
-      totalPrice = BASE_SERVICE_PRICE + deliveryFee;
     } else {
-      const boothId = Number.parseInt(req.body?.booth_id, 10);
-      if (!Number.isInteger(boothId) || boothId <= 0) {
+      requestedBoothId = Number.parseInt(req.body?.booth_id, 10);
+      if (!Number.isInteger(requestedBoothId) || requestedBoothId <= 0) {
         return res.status(400).json({ message: 'Pilihan Pop-Up Booth tidak valid.' });
       }
-
-      const [booths] = await pool.execute(
-        `SELECT
-           b.id,
-           b.name,
-           b.area_tag,
-           b.address,
-          b.open_hours,
-           ST_Latitude(b.location) AS latitude,
-           ST_Longitude(b.location) AS longitude
-         FROM booths b
-         INNER JOIN popup_booths pb ON pb.booth_id = b.id AND pb.status = 'ACTIVE'
-         WHERE b.id = ? AND b.is_active = 1
-         LIMIT 1`,
-        [boothId]
-      );
-
-      if (booths.length === 0) {
-        return res
-          .status(404)
-          .json({ message: 'Pop-Up Booth tidak ditemukan atau sedang nonaktif.' });
-      }
-
-      selectedBooth = booths[0];
     }
 
     const scheduleDate = getJakartaDateParts(scheduledAt * 1000).date;
@@ -738,6 +768,33 @@ app.post('/api/bookings', async (req, res) => {
 
     conn = await pool.getConnection();
     await conn.beginTransaction();
+
+    const assignedStylists = await getEligibleStylists(conn, {
+      boothId: requestedBoothId,
+      customerPointWkt,
+      lockRows: true,
+      stylistId: requestedStylistId
+    });
+    if (assignedStylists.length !== 1) {
+      await conn.rollback();
+      return res.status(409).json({
+        error: 'STYLIST_UNAVAILABLE',
+        message:
+          serviceMode === 'BOOTH'
+            ? 'Capster tetap untuk booth ini tidak cocok atau sedang tidak tersedia.'
+            : 'Capster pilihan tidak aktif atau belum tersedia untuk layanan.'
+      });
+    }
+    const selectedStylist = assignedStylists[0];
+    const selectedBooth = selectedStylist;
+
+    const distanceKm =
+      serviceMode === 'HOME_SERVICE' ? selectedStylist.distance_km : 0;
+    const deliveryFee =
+      serviceMode === 'HOME_SERVICE'
+        ? Math.max(MIN_DELIVERY_FEE, Math.round(distanceKm * RATE_PER_KM))
+        : 0;
+    const totalPrice = BASE_SERVICE_PRICE + deliveryFee;
 
     let slotIsValid;
     try {
@@ -756,46 +813,23 @@ app.post('/api/bookings', async (req, res) => {
       });
     }
 
-    const stylistIds = await getEligibleStylists(conn, true);
-    if (stylistIds.length === 0) {
-      await conn.rollback();
-      return res
-        .status(503)
-        .json({ message: 'Belum ada Capster yang passwordnya sudah disetel.' });
-    }
-
-    const bookings = await getStylistBookings(conn, stylistIds, scheduleDate);
+    const bookings = await getStylistBookings(
+      conn,
+      [selectedStylist.stylist_id],
+      scheduleDate
+    );
     const availableStylistIds = getAvailableStylistIds(
       scheduledAt,
-      stylistIds,
+      [selectedStylist.stylist_id],
       bookings
     );
     if (availableStylistIds.length === 0) {
       await conn.rollback();
       return res.status(409).json({
         error: 'SLOT_UNAVAILABLE',
-        message: 'Slot baru saja penuh. Muat ulang jadwal dan pilih waktu lain.'
+        message: 'Capster atau slot baru saja penuh. Muat ulang jadwal dan pilih yang lain.'
       });
     }
-
-    const assignmentsToday = new Map();
-    const { start: dayStart, end: dayEnd } = getJakartaDayBounds(scheduleDate);
-    for (const stylistId of availableStylistIds) {
-      assignmentsToday.set(
-        stylistId,
-        bookings.filter(
-          (booking) =>
-            booking.stylist_id === stylistId &&
-            booking.scheduled_at >= dayStart &&
-            booking.scheduled_at < dayEnd
-        ).length
-      );
-    }
-    availableStylistIds.sort(
-      (left, right) =>
-        assignmentsToday.get(left) - assignmentsToday.get(right) || left - right
-    );
-    const stylistId = availableStylistIds[0];
 
     const [existingUsers] = await conn.execute(
       `SELECT user_id FROM users
@@ -833,7 +867,7 @@ app.post('/api/bookings', async (req, res) => {
        ) VALUES (?, ?, ?, ?, FROM_UNIXTIME(?), 1, ?, ?, 'PENDING')`,
       [
         customerId,
-        stylistId,
+        selectedStylist.stylist_id,
         locationId,
         selectedBooth.id,
         scheduledAt,

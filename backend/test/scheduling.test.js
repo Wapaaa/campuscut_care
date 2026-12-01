@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {
   MAX_MYSQL_TIMESTAMP_SECONDS,
   createSlots,
+  getAvailableStylistIds,
   getJakartaDateParts,
   getJakartaDayBounds,
   hasBookingOverlap,
@@ -56,6 +57,19 @@ test('detects overlapping active bookings but ignores cancelled bookings', () =>
     hasBookingOverlap(start, [{ scheduled_at: start - 1800, status: 'CANCELLED' }]),
     false
   );
+});
+
+test('filters available Capsters independently for the requested slot', () => {
+  const start = Date.parse('2026-11-30T02:30:00Z') / 1000;
+  const available = getAvailableStylistIds(
+    start,
+    [1, 2, 3],
+    [
+      { stylist_id: 1, scheduled_at: start - 1800, status: 'PENDING' },
+      { stylist_id: 2, scheduled_at: start - 1800, status: 'CANCELLED' }
+    ]
+  );
+  assert.deepEqual(available, [2, 3]);
 });
 
 test('converts Jakarta day boundaries and accepts a close at midnight', () => {
