@@ -22,6 +22,17 @@ const {
   getJakartaDayBounds,
   isValidSlot
 } = require('./scheduling');
+const {
+  HAIR_STYLES,
+  canCancelPaidMembershipBooking,
+  canRedeemMembership,
+  calculateBundledMembershipCharge,
+  calculateMembershipCharge,
+  getBundledMembershipLifecycleAction,
+  getMembershipPackage,
+  isMembershipEligibleService,
+  mapMembershipRow
+} = require('./membership');
 
 const app = express();
 const PORT = Number(process.env.PORT || 5000);
@@ -32,11 +43,26 @@ const MIN_DELIVERY_FEE = 2000;
 
 const ALLOWED_SERVICE_MODES = new Set(['HOME_SERVICE', 'BOOTH']);
 const ALLOWED_STATUSES = new Set(['PENDING', 'PAID', 'CANCELLED']);
+const ALLOWED_HAIR_STYLE_CODES = new Set(Object.keys(HAIR_STYLES));
 const AUTH_TOKEN_ISSUER = 'campuscut-care';
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 5;
 const loginFailures = new Map();
 const dummyPasswordHash = hashNumericPassword('11223344');
+
+const MEMBERSHIP_SELECT_FIELDS = `
+  cm.membership_id, cm.customer_id, cm.package_code, cm.package_name,
+  cm.package_price, cm.quota_total, cm.quota_remaining, cm.status,
+  EXISTS (
+    SELECT 1
+    FROM booking_sessions bundle_order
+    WHERE bundle_order.membership_id = cm.membership_id
+      AND bundle_order.membership_purchase_amount > 0
+  ) AS is_bundled,
+  DATE_FORMAT(cm.requested_at, '%Y-%m-%dT%H:%i:%sZ') AS requested_at,
+  DATE_FORMAT(cm.activated_at, '%Y-%m-%dT%H:%i:%sZ') AS activated_at,
+  DATE_FORMAT(cm.expires_at, '%Y-%m-%dT%H:%i:%sZ') AS expires_at
+`;
 
 const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
   .split(',')
@@ -178,13 +204,26 @@ const ORDER_SELECT_SQL = `
     CASE WHEN cl.coordinates IS NOT NULL THEN ST_Longitude(cl.coordinates) ELSE NULL END AS customer_longitude,
     COALESCE(cl.address_label, b.address, pb.location_description) AS address_detail,
     '' AS notes,
+    bs.hair_style_code,
+    hp.preferred_style AS hair_profile_style,
+    hp.preference_notes AS hair_profile_notes,
+    cm.membership_id,
+    cm.package_code AS membership_package_code,
+    cm.package_name AS membership_package_name,
+    cm.status AS membership_status,
+    cm.quota_remaining AS membership_quota_remaining,
+    cm.quota_total AS membership_quota_total,
+    mr.status AS membership_redemption_status,
+    COALESCE(bs.membership_discount, 0) AS membership_discount,
+    COALESCE(bs.membership_purchase_amount, 0) AS membership_purchase_amount,
     CASE
       WHEN cl.coordinates IS NOT NULL AND COALESCE(b.location, pb.coordinates) IS NOT NULL
       THEN ROUND(ST_Distance_Sphere(COALESCE(b.location, pb.coordinates), cl.coordinates) / 1000, 2)
       ELSE 0
     END AS distance_km,
-    ? AS base_price,
+    COALESCE(bs.base_price, ?) AS base_price,
     CASE
+      WHEN bs.delivery_fee IS NOT NULL THEN bs.delivery_fee
       WHEN bs.location_id IS NOT NULL THEN GREATEST(0, bs.total_amount - ?)
       ELSE 0
     END AS delivery_fee,
@@ -203,6 +242,9 @@ const ORDER_SELECT_SQL = `
   LEFT JOIN popup_booths pb ON pb.booth_id = bs.booth_id
   LEFT JOIN customer_locations cl ON cl.location_id = bs.location_id
   LEFT JOIN service_zones sz ON sz.zone_id = cl.zone_id
+  LEFT JOIN customer_memberships cm ON cm.membership_id = bs.membership_id
+  LEFT JOIN membership_redemptions mr ON mr.booking_session_id = bs.session_id
+  LEFT JOIN customer_hair_profiles hp ON hp.customer_id = bs.customer_id
 `;
 
 function mapOrderRow(row) {
@@ -218,10 +260,33 @@ function mapOrderRow(row) {
     customer_longitude: toNumberOrNull(row.customer_longitude),
     distance_km: Number(row.distance_km || 0),
     base_price: Number(row.base_price || 0),
+    membership_discount: Number(row.membership_discount || 0),
+    membership_purchase_amount: Number(row.membership_purchase_amount || 0),
+    membership_id: toNumberOrNull(row.membership_id),
+    membership_quota_remaining: toNumberOrNull(row.membership_quota_remaining),
+    membership_quota_total: toNumberOrNull(row.membership_quota_total),
+    hair_style: HAIR_STYLES[row.hair_style_code] || HAIR_STYLES.CUSTOM,
+    hair_style_code: row.hair_style_code || 'CUSTOM',
+    hair_profile_style: row.hair_profile_style || null,
+    hair_profile_notes: row.hair_profile_notes || null,
+    membership_used: Boolean(row.membership_id),
+    membership_quota_restored: row.membership_redemption_status === 'RESTORED',
     delivery_fee: Number(row.delivery_fee || 0),
     total_price: Number(row.total_price || 0),
     scheduled_at: toNumberOrNull(row.scheduled_at)
   };
+}
+
+async function findUserByPhone(connection, phoneNumber, lockRows = false) {
+  const [rows] = await connection.execute(
+    `SELECT user_id, full_name, phone_number, role
+     FROM users
+     WHERE phone_number IN (?, ?, ?, ?)
+     ORDER BY user_id ASC
+     LIMIT 1${lockRows ? ' FOR UPDATE' : ''}`,
+    phoneAliases(phoneNumber)
+  );
+  return rows[0] || null;
 }
 
 async function getEligibleStylists(connection, options = {}) {
@@ -243,7 +308,13 @@ async function getEligibleStylists(connection, options = {}) {
          2
        )`
     : '0';
-  if (customerPointWkt) params.push(customerPointWkt);
+  const preciseDistanceExpression = customerPointWkt
+    ? `ST_Distance_Sphere(
+         b.location,
+         ST_GeomFromText(?, 4326, 'axis-order=long-lat')
+       ) / 1000`
+    : '0';
+  if (customerPointWkt) params.push(customerPointWkt, customerPointWkt);
   if (Number.isInteger(boothId)) {
     conditions.push('sb.booth_id = ?');
     params.push(boothId);
@@ -265,7 +336,8 @@ async function getEligibleStylists(connection, options = {}) {
        b.open_hours,
        ST_Latitude(b.location) AS booth_latitude,
        ST_Longitude(b.location) AS booth_longitude,
-       ${distanceExpression} AS distance_km
+       ${distanceExpression} AS distance_km,
+       ${preciseDistanceExpression} AS distance_km_precise
      FROM stylist_booths sb
      INNER JOIN users u ON u.user_id = sb.stylist_id
      INNER JOIN booths b ON b.id = sb.booth_id
@@ -286,7 +358,8 @@ async function getEligibleStylists(connection, options = {}) {
     longitude: Number(row.booth_longitude),
     booth_latitude: Number(row.booth_latitude),
     booth_longitude: Number(row.booth_longitude),
-    distance_km: Number(row.distance_km || 0)
+    distance_km: Number(row.distance_km || 0),
+    distance_km_precise: Number(row.distance_km_precise || 0)
   }));
 }
 
@@ -621,6 +694,285 @@ app.get('/api/availability', async (req, res) => {
   }
 });
 
+// POST /api/memberships - Pengajuan CampusCut Pass oleh Customer
+app.post('/api/memberships', async (req, res) => {
+  const customerName = sanitizeText(req.body?.customer_name, 100);
+  const customerPhone = normalizePhone15(req.body?.customer_phone);
+  const membershipPackage = getMembershipPackage(
+    sanitizeText(req.body?.package_code, 24).toUpperCase()
+  );
+
+  if (customerName.length < 2 || !/^[0-9+]{8,15}$/.test(customerPhone)) {
+    return res.status(400).json({ message: 'Nama atau nomor HP Customer tidak valid.' });
+  }
+  if (!membershipPackage) {
+    return res.status(400).json({ message: 'Paket CampusCut Pass tidak valid.' });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    let customer = await findUserByPhone(connection, customerPhone, true);
+    if (customer && customer.role !== 'CUSTOMER') {
+      await connection.rollback();
+      return res.status(409).json({
+        message:
+          'Nomor WhatsApp ini sudah terdaftar pada akun Capster. Gunakan nomor Customer yang berbeda.'
+      });
+    }
+    if (!customer) {
+      const [insertResult] = await connection.execute(
+        `INSERT INTO users (full_name, phone_number, role)
+         VALUES (?, ?, 'CUSTOMER')`,
+        [customerName, customerPhone]
+      );
+      customer = {
+        user_id: insertResult.insertId,
+        full_name: customerName,
+        phone_number: customerPhone
+      };
+    }
+
+    await connection.execute(
+      `UPDATE customer_memberships
+       SET status = 'EXPIRED'
+       WHERE customer_id = ? AND status = 'ACTIVE'
+         AND expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()`,
+      [customer.user_id]
+    );
+    const [existing] = await connection.execute(
+      `SELECT membership_id, status
+       FROM customer_memberships
+       WHERE customer_id = ? AND status IN ('PENDING', 'ACTIVE')
+       ORDER BY membership_id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [customer.user_id]
+    );
+    if (existing.length > 0) {
+      await connection.rollback();
+      return res.status(409).json({
+        message:
+          existing[0].status === 'PENDING'
+            ? 'Pengajuan membership Anda masih menunggu verifikasi pembayaran.'
+            : 'Anda masih memiliki membership yang aktif.'
+      });
+    }
+
+    const [inserted] = await connection.execute(
+      `INSERT INTO customer_memberships (
+         customer_id, package_code, package_name, package_price,
+         quota_total, quota_remaining, status
+       ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING')`,
+      [
+        customer.user_id,
+        membershipPackage.code,
+        membershipPackage.name,
+        membershipPackage.price,
+        membershipPackage.quota,
+        membershipPackage.quota
+      ]
+    );
+    await connection.commit();
+
+    const [rows] = await pool.execute(
+      `SELECT ${MEMBERSHIP_SELECT_FIELDS},
+              u.full_name AS customer_name, u.phone_number AS customer_phone,
+              NULL AS activated_by_name
+       FROM customer_memberships cm
+       INNER JOIN users u ON u.user_id = cm.customer_id
+       WHERE cm.membership_id = ?`,
+      [inserted.insertId]
+    );
+    return res.status(201).json({
+      message: 'Pengajuan CampusCut Pass tersimpan dan menunggu verifikasi pembayaran.',
+      membership: mapMembershipRow(rows[0])
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    console.error('Error creating membership request:', error);
+    return res.status(500).json({ message: 'Gagal menyimpan pengajuan membership.' });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// GET /api/customer/membership?phone=... - Status CampusCut Pass Customer
+app.get('/api/customer/membership', async (req, res) => {
+  const phoneNumber = normalizeIndonesianPhone(req.query.phone);
+  if (!phoneNumber) {
+    return res.status(400).json({ message: 'Nomor HP Indonesia tidak valid.' });
+  }
+
+  try {
+    await pool.execute(
+      `UPDATE customer_memberships cm
+       INNER JOIN users u ON u.user_id = cm.customer_id
+       SET cm.status = 'EXPIRED'
+       WHERE u.role = 'CUSTOMER' AND u.phone_number IN (?, ?, ?, ?)
+         AND cm.status = 'ACTIVE' AND cm.expires_at <= UTC_TIMESTAMP()`,
+      phoneAliases(phoneNumber)
+    );
+    const [rows] = await pool.execute(
+      `SELECT ${MEMBERSHIP_SELECT_FIELDS},
+              u.full_name AS customer_name, u.phone_number AS customer_phone,
+              activated.full_name AS activated_by_name
+       FROM customer_memberships cm
+       INNER JOIN users u ON u.user_id = cm.customer_id
+       LEFT JOIN users activated ON activated.user_id = cm.activated_by_stylist_id
+       WHERE u.role = 'CUSTOMER' AND u.phone_number IN (?, ?, ?, ?)
+       ORDER BY cm.membership_id DESC
+       LIMIT 1`,
+      phoneAliases(phoneNumber)
+    );
+    return res.json({
+      membership: rows.length ? mapMembershipRow(rows[0]) : null
+    });
+  } catch (error) {
+    console.error('Error fetching customer membership:', error);
+    return res.status(500).json({ message: 'Gagal mengambil status membership.' });
+  }
+});
+
+// GET /api/stylist/memberships - Pengajuan dan membership aktif untuk Capster
+app.get('/api/stylist/memberships', requireStylist, async (_req, res) => {
+  try {
+    await pool.execute(
+      `UPDATE customer_memberships
+       SET status = 'EXPIRED'
+       WHERE status = 'ACTIVE' AND expires_at <= UTC_TIMESTAMP()`
+    );
+    const [rows] = await pool.execute(
+      `SELECT ${MEMBERSHIP_SELECT_FIELDS},
+              u.full_name AS customer_name, u.phone_number AS customer_phone,
+              activated.full_name AS activated_by_name
+       FROM customer_memberships cm
+       INNER JOIN users u ON u.user_id = cm.customer_id
+       LEFT JOIN users activated ON activated.user_id = cm.activated_by_stylist_id
+       WHERE cm.status IN ('PENDING', 'ACTIVE')
+       ORDER BY CASE cm.status WHEN 'PENDING' THEN 0 ELSE 1 END,
+                cm.requested_at DESC`
+    );
+    return res.json({ memberships: rows.map(mapMembershipRow) });
+  } catch (error) {
+    console.error('Error fetching stylist memberships:', error);
+    return res.status(500).json({ message: 'Gagal mengambil daftar membership.' });
+  }
+});
+
+// PATCH /api/memberships/:id/activate - Verifikasi pembayaran manual oleh Capster
+app.patch('/api/memberships/:id/activate', requireStylist, async (req, res) => {
+  const membershipId = Number.parseInt(req.params.id, 10);
+  if (!Number.isInteger(membershipId) || membershipId <= 0) {
+    return res.status(400).json({ message: 'ID membership tidak valid.' });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [rows] = await connection.execute(
+      `SELECT membership_id, status,
+              EXISTS (
+                SELECT 1
+                FROM booking_sessions bundle_order
+                WHERE bundle_order.membership_id = customer_memberships.membership_id
+                  AND bundle_order.membership_purchase_amount > 0
+              ) AS is_bundled
+       FROM customer_memberships
+       WHERE membership_id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [membershipId]
+    );
+    if (rows.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Pengajuan membership tidak ditemukan.' });
+    }
+    if (rows[0].status !== 'PENDING') {
+      await connection.rollback();
+      return res.status(409).json({
+        message: `Membership berstatus ${rows[0].status} dan tidak dapat diaktifkan.`
+      });
+    }
+    if (Number(rows[0].is_bundled) === 1) {
+      await connection.rollback();
+      return res.status(409).json({
+        message:
+          'Membership bundling aktif otomatis setelah Capster mengonfirmasi pembayaran booking.'
+      });
+    }
+
+    await connection.execute(
+      `UPDATE customer_memberships
+       SET status = 'ACTIVE',
+           activated_at = UTC_TIMESTAMP(),
+           expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY),
+           activated_by_stylist_id = ?
+       WHERE membership_id = ? AND status = 'PENDING'`,
+      [req.stylist.userId, membershipId]
+    );
+    await connection.commit();
+
+    const [updated] = await pool.execute(
+      `SELECT ${MEMBERSHIP_SELECT_FIELDS},
+              u.full_name AS customer_name, u.phone_number AS customer_phone,
+              activated.full_name AS activated_by_name
+       FROM customer_memberships cm
+       INNER JOIN users u ON u.user_id = cm.customer_id
+       LEFT JOIN users activated ON activated.user_id = cm.activated_by_stylist_id
+       WHERE cm.membership_id = ?`,
+      [membershipId]
+    );
+    return res.json({
+      message: 'Pembayaran diverifikasi dan membership aktif selama 30 hari.',
+      membership: mapMembershipRow(updated[0])
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    console.error('Error activating membership:', error);
+    return res.status(500).json({ message: 'Gagal mengaktifkan membership.' });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// GET /api/customer/hair-profile?phone=... - Preferensi terakhir yang diklaim Customer
+app.get('/api/customer/hair-profile', async (req, res) => {
+  const phoneNumber = normalizeIndonesianPhone(req.query.phone);
+  if (!phoneNumber) {
+    return res.status(400).json({ message: 'Nomor HP Indonesia tidak valid.' });
+  }
+
+  try {
+    const [rows] = await pool.execute(
+      `SELECT hp.preferred_style, hp.preference_notes, hp.updated_at,
+              stylist.full_name AS updated_by_name
+       FROM users u
+       INNER JOIN customer_hair_profiles hp ON hp.customer_id = u.user_id
+       LEFT JOIN users stylist ON stylist.user_id = hp.updated_by_stylist_id
+       WHERE u.role = 'CUSTOMER' AND u.phone_number IN (?, ?, ?, ?)
+       LIMIT 1`,
+      phoneAliases(phoneNumber)
+    );
+    return res.json({
+      profile: rows.length
+        ? {
+            preferred_style: rows[0].preferred_style || null,
+            preference_notes: rows[0].preference_notes,
+            updated_at: rows[0].updated_at,
+            updated_by_name: rows[0].updated_by_name || null
+          }
+        : null
+    });
+  } catch (error) {
+    console.error('Error fetching customer hair profile:', error);
+    return res.status(500).json({ message: 'Gagal mengambil catatan gaya rambut.' });
+  }
+});
+
 // GET /api/orders - Daftar pesanan layanan dari booking_sessions
 app.get('/api/orders', requireStylist, async (req, res) => {
   try {
@@ -680,6 +1032,15 @@ app.post('/api/bookings', async (req, res) => {
     const serviceMode = sanitizeText(req.body?.service_mode, 20).toUpperCase();
     const serviceType =
       sanitizeText(req.body?.service_type, 100) || 'Cukur & Grooming Reguler';
+    const hairStyleCode = sanitizeText(req.body?.hair_style_code, 40).toUpperCase() || 'CUSTOM';
+    const useMembershipQuota = req.body?.use_membership_quota === true;
+    const requestedMembershipId = Number.parseInt(req.body?.membership_id, 10);
+    const requestedBundlePackageCode =
+      sanitizeText(req.body?.membership_bundle_package_code, 24).toUpperCase();
+    const bundleMembershipPackage = requestedBundlePackageCode
+      ? getMembershipPackage(requestedBundlePackageCode)
+      : null;
+    const hasMembershipBundle = Boolean(requestedBundlePackageCode);
     const addressDetail = sanitizeText(req.body?.address_detail, 100);
     const notes = sanitizeText(req.body?.notes, 300);
     const scheduledAt = req.body?.scheduled_at;
@@ -699,6 +1060,36 @@ app.post('/api/bookings', async (req, res) => {
       return res
         .status(400)
         .json({ message: 'Mode layanan harus HOME_SERVICE atau BOOTH.' });
+    }
+
+    if (!ALLOWED_HAIR_STYLE_CODES.has(hairStyleCode)) {
+      return res.status(400).json({ message: 'Pilihan gaya rambut tidak valid.' });
+    }
+
+    if (hasMembershipBundle && !bundleMembershipPackage) {
+      return res.status(400).json({ message: 'Paket bundling CampusCut Pass tidak valid.' });
+    }
+    if (hasMembershipBundle && useMembershipQuota) {
+      return res.status(400).json({
+        message: 'Pilih bundling membership atau kuota membership aktif, bukan keduanya.'
+      });
+    }
+    if (hasMembershipBundle && !isMembershipEligibleService(serviceType)) {
+      return res.status(400).json({
+        message: 'Bundling CampusCut Pass hanya tersedia untuk layanan cukur.'
+      });
+    }
+
+    if (
+      useMembershipQuota &&
+      (!Number.isInteger(requestedMembershipId) || requestedMembershipId <= 0)
+    ) {
+      return res.status(400).json({ message: 'Pilih membership aktif untuk memakai kuota.' });
+    }
+    if (useMembershipQuota && !isMembershipEligibleService(serviceType)) {
+      return res.status(400).json({
+        message: 'Kuota CampusCut Pass hanya dapat digunakan untuk layanan cukur.'
+      });
     }
 
     if (!Number.isInteger(requestedStylistId) || requestedStylistId <= 0) {
@@ -790,11 +1181,14 @@ app.post('/api/bookings', async (req, res) => {
 
     const distanceKm =
       serviceMode === 'HOME_SERVICE' ? selectedStylist.distance_km : 0;
-    const deliveryFee =
+    const preciseDistanceKm =
+      serviceMode === 'HOME_SERVICE'
+        ? selectedStylist.distance_km_precise
+        : 0;
+    const standardDeliveryFee =
       serviceMode === 'HOME_SERVICE'
         ? Math.max(MIN_DELIVERY_FEE, Math.round(distanceKm * RATE_PER_KM))
         : 0;
-    const totalPrice = BASE_SERVICE_PRICE + deliveryFee;
 
     let slotIsValid;
     try {
@@ -831,17 +1225,22 @@ app.post('/api/bookings', async (req, res) => {
       });
     }
 
-    const [existingUsers] = await conn.execute(
-      `SELECT user_id FROM users
-       WHERE role = 'CUSTOMER' AND phone_number IN (?, ?, ?, ?)
-       ORDER BY user_id ASC
-       LIMIT 1`,
-      phoneAliases(customerPhone)
+    const existingCustomer = await findUserByPhone(
+      conn,
+      customerPhone,
+      hasMembershipBundle
     );
+    if (existingCustomer && existingCustomer.role !== 'CUSTOMER') {
+      await conn.rollback();
+      return res.status(409).json({
+        message:
+          'Nomor WhatsApp ini sudah terdaftar pada akun Capster. Gunakan nomor Customer yang berbeda.'
+      });
+    }
 
     let customerId;
-    if (existingUsers.length > 0) {
-      customerId = existingUsers[0].user_id;
+    if (existingCustomer) {
+      customerId = existingCustomer.user_id;
     } else {
       const [userRes] = await conn.execute(
         `INSERT INTO users (full_name, phone_number, role) VALUES (?, ?, 'CUSTOMER')`,
@@ -849,6 +1248,90 @@ app.post('/api/bookings', async (req, res) => {
       );
       customerId = userRes.insertId;
     }
+
+    let bundledMembershipId = null;
+    if (bundleMembershipPackage) {
+      await conn.execute(
+        `UPDATE customer_memberships
+         SET status = 'EXPIRED'
+         WHERE customer_id = ? AND status = 'ACTIVE'
+           AND expires_at IS NOT NULL AND expires_at <= UTC_TIMESTAMP()`,
+        [customerId]
+      );
+      const [existingMemberships] = await conn.execute(
+        `SELECT membership_id, status
+         FROM customer_memberships
+         WHERE customer_id = ? AND status IN ('PENDING', 'ACTIVE')
+         ORDER BY membership_id DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [customerId]
+      );
+      if (existingMemberships.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'MEMBERSHIP_ALREADY_EXISTS',
+          message:
+            existingMemberships[0].status === 'PENDING'
+              ? 'Pengajuan membership Anda masih menunggu verifikasi pembayaran. Selesaikan atau hubungi Capster sebelum membuat bundling baru.'
+              : 'Anda masih memiliki membership aktif dan dapat menggunakan kuota yang tersedia.'
+        });
+      }
+
+      const [membershipInsert] = await conn.execute(
+        `INSERT INTO customer_memberships (
+           customer_id, package_code, package_name, package_price,
+           quota_total, quota_remaining, status
+         ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING')`,
+        [
+          customerId,
+          bundleMembershipPackage.code,
+          bundleMembershipPackage.name,
+          bundleMembershipPackage.price,
+          bundleMembershipPackage.quota,
+          bundleMembershipPackage.quota
+        ]
+      );
+      bundledMembershipId = membershipInsert.insertId;
+    }
+
+    let activeMembership = null;
+    if (useMembershipQuota) {
+      const [membershipRows] = await conn.execute(
+        `SELECT membership_id, package_code, quota_remaining, status,
+                DATE_FORMAT(expires_at, '%Y-%m-%dT%H:%i:%sZ') AS expires_at
+         FROM customer_memberships
+         WHERE membership_id = ? AND customer_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [requestedMembershipId, customerId]
+      );
+      if (membershipRows.length !== 1 || !canRedeemMembership(membershipRows[0])) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'MEMBERSHIP_UNAVAILABLE',
+          message: 'Membership tidak aktif, sudah kedaluwarsa, atau kuotanya habis.'
+        });
+      }
+      activeMembership = membershipRows[0];
+    }
+
+    const charge = bundleMembershipPackage
+      ? calculateBundledMembershipCharge({
+          serviceMode,
+          distanceKm: preciseDistanceKm,
+          basePrice: BASE_SERVICE_PRICE,
+          deliveryFee: standardDeliveryFee,
+          packageCode: bundleMembershipPackage.code
+        })
+      : calculateMembershipCharge({
+          serviceMode,
+          distanceKm: preciseDistanceKm,
+          basePrice: BASE_SERVICE_PRICE,
+          deliveryFee: standardDeliveryFee,
+          packageCode: activeMembership?.package_code,
+          useQuota: Boolean(activeMembership)
+        });
 
     let locationId = null;
     if (serviceMode === 'HOME_SERVICE') {
@@ -863,8 +1346,10 @@ app.post('/api/bookings', async (req, res) => {
     const [sessionRes] = await conn.execute(
       `INSERT INTO booking_sessions (
          customer_id, stylist_id, location_id, booth_id,
-         scheduled_time, is_scheduled, service_type, total_amount, payment_status
-       ) VALUES (?, ?, ?, ?, FROM_UNIXTIME(?), 1, ?, ?, 'PENDING')`,
+         scheduled_time, is_scheduled, service_type, hair_style_code,
+         base_price, membership_discount, delivery_fee, membership_id,
+         membership_purchase_amount, total_amount, payment_status
+       ) VALUES (?, ?, ?, ?, FROM_UNIXTIME(?), 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         customerId,
         selectedStylist.stylist_id,
@@ -872,9 +1357,50 @@ app.post('/api/bookings', async (req, res) => {
         selectedBooth.id,
         scheduledAt,
         serviceType,
-        totalPrice
+        hairStyleCode,
+        charge.basePrice,
+        charge.membershipDiscount,
+        charge.deliveryFee,
+        activeMembership?.membership_id || bundledMembershipId,
+        charge.membershipPurchaseAmount ?? 0,
+        charge.totalPrice,
+        charge.paymentStatus
       ]
     );
+
+    const redeemedMembershipId = activeMembership?.membership_id || bundledMembershipId;
+    if (redeemedMembershipId) {
+      let quotaUpdate;
+      if (activeMembership) {
+        [quotaUpdate] = await conn.execute(
+          `UPDATE customer_memberships
+           SET quota_remaining = quota_remaining - 1
+           WHERE membership_id = ? AND quota_remaining > 0
+             AND status = 'ACTIVE' AND expires_at > UTC_TIMESTAMP()`,
+          [redeemedMembershipId]
+        );
+      } else {
+        [quotaUpdate] = await conn.execute(
+          `UPDATE customer_memberships
+           SET quota_remaining = quota_remaining - 1
+           WHERE membership_id = ? AND quota_remaining > 0 AND status = 'PENDING'`,
+          [redeemedMembershipId]
+        );
+      }
+      if (quotaUpdate.affectedRows !== 1) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'MEMBERSHIP_UNAVAILABLE',
+          message: 'Kuota membership baru saja habis. Perbarui status membership dan coba lagi.'
+        });
+      }
+      await conn.execute(
+        `INSERT INTO membership_redemptions
+           (membership_id, booking_session_id, quota_amount, status)
+         VALUES (?, ?, 1, 'REDEEMED')`,
+        [redeemedMembershipId, sessionRes.insertId]
+      );
+    }
 
     await conn.commit();
 
@@ -886,9 +1412,25 @@ app.post('/api/bookings', async (req, res) => {
     const formattedOrder = mapOrderRow(createdRows[0]);
     formattedOrder.notes = notes || null;
 
+    let createdMembership = null;
+    if (bundledMembershipId) {
+      const [membershipRows] = await pool.execute(
+        `SELECT ${MEMBERSHIP_SELECT_FIELDS},
+                u.full_name AS customer_name, u.phone_number AS customer_phone,
+                activated.full_name AS activated_by_name
+         FROM customer_memberships cm
+         INNER JOIN users u ON u.user_id = cm.customer_id
+         LEFT JOIN users activated ON activated.user_id = cm.activated_by_stylist_id
+         WHERE cm.membership_id = ?`,
+        [bundledMembershipId]
+      );
+      createdMembership = mapMembershipRow(membershipRows[0]);
+    }
+
     res.status(201).json({
       message: 'Pesanan berhasil dibuat.',
       order: formattedOrder,
+      membership: createdMembership,
       meta: {
         zone_name: zoneName,
         nearest_booth: selectedBooth.name
@@ -907,6 +1449,7 @@ app.post('/api/bookings', async (req, res) => {
 
 // PATCH /api/orders/:id/status - Perbarui status pesanan (PENDING / PAID / CANCELLED)
 app.patch('/api/orders/:id/status', requireStylist, async (req, res) => {
+  let connection;
   try {
     const orderId = Number.parseInt(req.params.id, 10);
     if (!Number.isInteger(orderId) || orderId <= 0) {
@@ -920,29 +1463,136 @@ app.patch('/api/orders/:id/status', requireStylist, async (req, res) => {
         .json({ message: 'Status harus PENDING, PAID, atau CANCELLED.' });
     }
 
-    const [existingRows] = await pool.execute(
-      'SELECT session_id AS id, stylist_id, payment_status AS status FROM booking_sessions WHERE session_id = ? LIMIT 1',
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [existingRows] = await connection.execute(
+      `SELECT session_id AS id, stylist_id, payment_status AS status,
+              membership_id, membership_purchase_amount, total_amount
+       FROM booking_sessions
+       WHERE session_id = ?
+       LIMIT 1
+       FOR UPDATE`,
       [orderId]
     );
 
     if (existingRows.length === 0) {
+      await connection.rollback();
       return res.status(404).json({ message: 'Pesanan tidak ditemukan.' });
     }
     if (Number(existingRows[0].stylist_id) !== req.stylist.userId) {
+      await connection.rollback();
       return res.status(404).json({ message: 'Pesanan tidak ditemukan.' });
     }
 
     const currentStatus = existingRows[0].status;
-    if (currentStatus !== 'PENDING' && currentStatus !== nextStatus) {
+    const canCancelQuotaPaidOrder = canCancelPaidMembershipBooking({
+      currentStatus,
+      nextStatus,
+      membershipId: existingRows[0].membership_id,
+      totalAmount: existingRows[0].total_amount
+    });
+    if (
+      currentStatus !== 'PENDING' &&
+      currentStatus !== nextStatus &&
+      !canCancelQuotaPaidOrder
+    ) {
+      await connection.rollback();
       return res.status(409).json({
         message: `Pesanan berstatus ${currentStatus} tidak dapat diubah ke ${nextStatus}.`
       });
     }
 
-    await pool.execute(
+    if (
+      nextStatus === 'CANCELLED' &&
+      (currentStatus === 'PENDING' || canCancelQuotaPaidOrder)
+    ) {
+      const [redemptions] = await connection.execute(
+        `SELECT redemption_id, membership_id, quota_amount
+         FROM membership_redemptions
+         WHERE booking_session_id = ? AND status = 'REDEEMED'
+         LIMIT 1
+         FOR UPDATE`,
+        [orderId]
+      );
+      if (redemptions.length > 0) {
+        await connection.execute(
+          `UPDATE customer_memberships
+           SET quota_remaining = LEAST(quota_total, quota_remaining + ?)
+           WHERE membership_id = ?`,
+          [redemptions[0].quota_amount, redemptions[0].membership_id]
+        );
+        await connection.execute(
+          `UPDATE membership_redemptions
+           SET status = 'RESTORED', restored_at = UTC_TIMESTAMP()
+           WHERE redemption_id = ? AND status = 'REDEEMED'`,
+          [redemptions[0].redemption_id]
+        );
+      }
+    }
+
+    const membershipLifecycleAction = getBundledMembershipLifecycleAction({
+      currentStatus,
+      nextStatus,
+      membershipPurchaseAmount: existingRows[0].membership_purchase_amount
+    });
+    if (membershipLifecycleAction === 'ACTIVATE') {
+      const membershipId = Number(existingRows[0].membership_id);
+      if (!Number.isInteger(membershipId) || membershipId <= 0) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Data membership untuk booking bundling tidak ditemukan.'
+        });
+      }
+
+      const [membershipRows] = await connection.execute(
+        `SELECT membership_id, status
+         FROM customer_memberships
+         WHERE membership_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [membershipId]
+      );
+      if (membershipRows.length !== 1 || membershipRows[0].status !== 'PENDING') {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Membership bundling tidak lagi menunggu pembayaran dan tidak dapat diaktifkan.'
+        });
+      }
+
+      const [activation] = await connection.execute(
+        `UPDATE customer_memberships
+         SET status = 'ACTIVE',
+             activated_at = UTC_TIMESTAMP(),
+             expires_at = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY),
+             activated_by_stylist_id = ?
+         WHERE membership_id = ? AND status = 'PENDING'`,
+        [req.stylist.userId, membershipId]
+      );
+      if (activation.affectedRows !== 1) {
+        await connection.rollback();
+        return res.status(409).json({
+          message: 'Membership bundling berubah saat pembayaran dikonfirmasi. Muat ulang data.'
+        });
+      }
+    }
+
+    if (
+      membershipLifecycleAction === 'EXPIRE' &&
+      existingRows[0].membership_id
+    ) {
+      await connection.execute(
+        `UPDATE customer_memberships
+         SET status = 'EXPIRED'
+         WHERE membership_id = ? AND status = 'PENDING'`,
+        [existingRows[0].membership_id]
+      );
+    }
+
+    await connection.execute(
       'UPDATE booking_sessions SET payment_status = ? WHERE session_id = ?',
       [nextStatus, orderId]
     );
+    await connection.commit();
 
     const [updatedRows] = await pool.execute(
       `${ORDER_SELECT_SQL} WHERE bs.session_id = ? LIMIT 1`,
@@ -954,8 +1604,82 @@ app.patch('/api/orders/:id/status', requireStylist, async (req, res) => {
       order: mapOrderRow(updatedRows[0])
     });
   } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
     console.error('Error updating order status:', error);
     res.status(500).json({ message: 'Gagal memperbarui status pesanan.' });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// PATCH /api/orders/:id/hair-profile - Update preferensi customer oleh Capster pemilik order
+app.patch('/api/orders/:id/hair-profile', requireStylist, async (req, res) => {
+  const orderId = Number.parseInt(req.params.id, 10);
+  const preferredStyleCode =
+    sanitizeText(req.body?.preferred_style_code, 40).toUpperCase() || 'CUSTOM';
+  const preferenceNotes = sanitizeText(req.body?.preference_notes, 500);
+
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    return res.status(400).json({ message: 'ID pesanan tidak valid.' });
+  }
+  if (!ALLOWED_HAIR_STYLE_CODES.has(preferredStyleCode) || preferenceNotes.length < 2) {
+    return res.status(400).json({
+      message: 'Pilih gaya yang valid dan isi catatan preferensi minimal 2 karakter.'
+    });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [orders] = await connection.execute(
+      `SELECT session_id, customer_id, stylist_id
+       FROM booking_sessions
+       WHERE session_id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [orderId]
+    );
+    if (orders.length === 0 || Number(orders[0].stylist_id) !== req.stylist.userId) {
+      await connection.rollback();
+      return res.status(404).json({ message: 'Pesanan tidak ditemukan.' });
+    }
+
+    await connection.execute(
+      `INSERT INTO customer_hair_profiles (
+         customer_id, preferred_style, preference_notes,
+         last_order_session_id, updated_by_stylist_id
+       ) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         preferred_style = VALUES(preferred_style),
+         preference_notes = VALUES(preference_notes),
+         last_order_session_id = VALUES(last_order_session_id),
+         updated_by_stylist_id = VALUES(updated_by_stylist_id),
+         updated_at = CURRENT_TIMESTAMP`,
+      [
+        orders[0].customer_id,
+        HAIR_STYLES[preferredStyleCode],
+        preferenceNotes,
+        orderId,
+        req.stylist.userId
+      ]
+    );
+    await connection.commit();
+
+    const [updatedRows] = await pool.execute(
+      `${ORDER_SELECT_SQL} WHERE bs.session_id = ? LIMIT 1`,
+      [BASE_SERVICE_PRICE, BASE_SERVICE_PRICE, orderId]
+    );
+    return res.json({
+      message: 'Catatan gaya pelanggan berhasil diperbarui.',
+      order: mapOrderRow(updatedRows[0])
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    console.error('Error updating customer hair profile:', error);
+    return res.status(500).json({ message: 'Gagal memperbarui catatan gaya pelanggan.' });
+  } finally {
+    if (connection) connection.release();
   }
 });
 

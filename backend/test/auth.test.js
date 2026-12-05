@@ -12,6 +12,12 @@ test('normalizes local and international Indonesian mobile numbers', () => {
   assert.equal(normalizeIndonesianPhone('0897 8797 305'), '628978797305');
   assert.equal(normalizeIndonesianPhone('+62 (897) 8797-305'), '628978797305');
   assert.equal(normalizeIndonesianPhone('628978797305'), '628978797305');
+  assert.equal(normalizeIndonesianPhone('0899-1234-5678'), '6289912345678');
+  assert.equal(normalizeIndonesianPhone('6289912345678'), '6289912345678');
+  assert.deepEqual(
+    phoneAliases(normalizeIndonesianPhone('0899-1234-5678')),
+    phoneAliases(normalizeIndonesianPhone('6289912345678'))
+  );
 });
 
 test('rejects invalid or non-Indonesian mobile phone input', () => {

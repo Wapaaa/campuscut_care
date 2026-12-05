@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2,
   Clock,
   Copy,
+  BadgeCheck,
   Home,
   Loader2,
   MessageCircle,
@@ -13,9 +14,14 @@ import {
   Wallet,
   XCircle
 } from 'lucide-react';
-import { updateOrderStatus } from '../services/api';
+import {
+  activateMembership,
+  fetchStylistMemberships,
+  updateOrderHairProfile,
+  updateOrderStatus
+} from '../services/api';
 import { SkeletonBlock } from '../components/SkeletonBlock';
-import type { Order, OrderStatus } from '../types';
+import type { CustomerMembership, HairStyleCode, Order, OrderStatus } from '../types';
 import { formatRupiah } from '../utils/geo';
 import {
   createOrderWhatsAppLink,
@@ -40,12 +46,22 @@ const STATUS_FILTERS: { id: OrderStatus | 'ALL'; label: string }[] = [
   { id: 'CANCELLED', label: 'CANCELLED' }
 ];
 
-function StatusBadge({ status }: { status: OrderStatus }) {
+function isMembershipQuotaPaid(order: Order): boolean {
+  return order.status === 'PAID' && order.membership_used && Number(order.total_price) === 0;
+}
+
+function StatusBadge({
+  status,
+  membershipQuotaPaid = false
+}: {
+  status: OrderStatus;
+  membershipQuotaPaid?: boolean;
+}) {
   if (status === 'PAID') {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
         <CheckCircle2 className="h-3 w-3" />
-        PAID
+        {membershipQuotaPaid ? 'PAID · Lunas via Kuota Member' : 'PAID'}
       </span>
     );
   }
@@ -101,6 +117,153 @@ function OrderListSkeleton() {
   );
 }
 
+const PROFILE_STYLE_OPTIONS: { code: HairStyleCode; label: string }[] = [
+  { code: 'TWO_BLOCK', label: 'Two Block' },
+  { code: 'FRENCH_CROP', label: 'French Crop' },
+  { code: 'TAPER_FADE', label: 'Taper Fade' },
+  { code: 'MULLET', label: 'Mullet' },
+  { code: 'BUZZ_CUT', label: 'Buzz Cut' },
+  { code: 'CUSTOM', label: 'Custom / Konsultasi di Tempat' }
+];
+
+function formatMemberDate(value: string | null): string {
+  if (!value || !Number.isFinite(Date.parse(value))) return 'Belum diaktifkan';
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    dateStyle: 'medium'
+  }).format(new Date(value));
+}
+
+function formatMembershipActivationDate(value: string | null): string | null {
+  if (!value || !Number.isFinite(Date.parse(value))) return null;
+  const formatted = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    hourCycle: 'h23'
+  }).format(new Date(value));
+  return `${formatted} WIB`;
+}
+
+function HairProfileEditor({
+  order,
+  authToken,
+  onOrderUpdated
+}: {
+  order: Order;
+  authToken: string;
+  onOrderUpdated: (order: Order) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [preferredStyleCode, setPreferredStyleCode] = useState<HairStyleCode>(
+    PROFILE_STYLE_OPTIONS.find((style) => style.label === order.hair_profile_style)?.code ||
+      order.hair_style_code ||
+      'CUSTOM'
+  );
+  const [preferenceNotes, setPreferenceNotes] = useState(order.hair_profile_notes || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPreferredStyleCode(
+      PROFILE_STYLE_OPTIONS.find((style) => style.label === order.hair_profile_style)?.code ||
+        order.hair_style_code ||
+        'CUSTOM'
+    );
+    setPreferenceNotes(order.hair_profile_notes || '');
+  }, [order.hair_profile_style, order.hair_profile_notes, order.hair_style_code]);
+
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await updateOrderHairProfile(
+        order.id,
+        preferredStyleCode,
+        preferenceNotes,
+        authToken
+      );
+      onOrderUpdated(response.order);
+      setExpanded(false);
+    } catch (requestError) {
+      setError(
+        requestError instanceof Error
+          ? requestError.message
+          : 'Gagal menyimpan catatan gaya pelanggan.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-2">
+      {order.hair_profile_notes && (
+        <p className="max-w-[260px] text-[11px] leading-relaxed text-sky-200">
+          <span className="font-semibold">
+            Catatan Gaya Terakhir
+            {order.hair_profile_style ? ` · ${order.hair_profile_style}` : ''}:
+          </span>{' '}
+          {order.hair_profile_notes}
+        </p>
+      )}
+      <button
+        type="button"
+        onClick={() => setExpanded((isExpanded) => !isExpanded)}
+        className="mt-1 inline-flex items-center gap-1 rounded-lg border border-sky-500/25 px-2 py-1 text-[10px] font-semibold text-sky-200 transition hover:bg-sky-500/10"
+      >
+        <Scissors className="h-3 w-3" />
+        {expanded ? 'Tutup editor' : 'Perbarui Hair Profile'}
+      </button>
+      {expanded && (
+        <form onSubmit={handleSave} className="mt-2 space-y-2 rounded-xl border border-slate-700 bg-slate-950 p-3">
+          <label className="block text-[10px] font-medium text-slate-400">
+            Gaya pilihan
+            <select
+              value={preferredStyleCode}
+              onChange={(event) => {
+                const nextStyle = PROFILE_STYLE_OPTIONS.find(
+                  (style) => style.code === event.target.value
+                );
+                if (nextStyle) setPreferredStyleCode(nextStyle.code);
+              }}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white"
+            >
+              {PROFILE_STYLE_OPTIONS.map((style) => (
+                <option key={style.code} value={style.code}>
+                  {style.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-[10px] font-medium text-slate-400">
+            Guard samping, panjang atas, dan catatan
+            <textarea
+              required
+              minLength={2}
+              maxLength={500}
+              rows={3}
+              value={preferenceNotes}
+              onChange={(event) => setPreferenceNotes(event.target.value)}
+              placeholder="Contoh: guard 1 di samping, atas 4 cm, low taper."
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs text-white placeholder:text-slate-600"
+            />
+          </label>
+          {error && <p role="alert" className="text-[10px] text-rose-300">{error}</p>}
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-lg bg-sky-500 px-3 py-2 text-xs font-bold text-slate-950 disabled:opacity-50"
+          >
+            {saving ? 'Menyimpan...' : 'Simpan catatan'}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export function OrdersPage({
   orders,
   loading,
@@ -115,6 +278,35 @@ export function OrdersPage({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedOrderId, setCopiedOrderId] = useState<number | null>(null);
+  const [activePanel, setActivePanel] = useState<'orders' | 'members'>('orders');
+  const [memberships, setMemberships] = useState<CustomerMembership[]>([]);
+  const [membershipLoading, setMembershipLoading] = useState(false);
+  const [membershipError, setMembershipError] = useState<string | null>(null);
+  const [activatingMembershipId, setActivatingMembershipId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!canManage || !authToken) return;
+    let active = true;
+    setMembershipLoading(true);
+    setMembershipError(null);
+    void fetchStylistMemberships(authToken)
+      .then((items) => {
+        if (active) setMemberships(items);
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setMembershipError(
+            error instanceof Error ? error.message : 'Gagal memuat daftar membership.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setMembershipLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canManage, authToken]);
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -181,6 +373,16 @@ export function OrdersPage({
     try {
       const response = await updateOrderStatus(orderId, nextStatus, authToken);
       onOrderUpdated(response.order);
+      if (response.order.membership_purchase_amount > 0) {
+        try {
+          setMemberships(await fetchStylistMemberships(authToken));
+          setMembershipError(null);
+        } catch (error) {
+          setMembershipError(
+            error instanceof Error ? error.message : 'Gagal memperbarui status membership.'
+          );
+        }
+      }
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Gagal memperbarui status pesanan.'
@@ -197,6 +399,30 @@ export function OrdersPage({
       setActionError(null);
     } catch {
       setActionError('Gagal menyalin ringkasan. Periksa izin clipboard browser.');
+    }
+  };
+
+  const handleActivateMembership = async (membershipId: number) => {
+    if (!authToken) {
+      setMembershipError('Sesi Capster tidak tersedia. Silakan masuk kembali.');
+      return;
+    }
+
+    setActivatingMembershipId(membershipId);
+    setMembershipError(null);
+    try {
+      const response = await activateMembership(membershipId, authToken);
+      setMemberships((current) =>
+        current.map((membership) =>
+          membership.membership_id === membershipId ? response.membership : membership
+        )
+      );
+    } catch (error) {
+      setMembershipError(
+        error instanceof Error ? error.message : 'Gagal mengaktifkan membership.'
+      );
+    } finally {
+      setActivatingMembershipId(null);
     }
   };
 
@@ -225,6 +451,162 @@ export function OrdersPage({
         </button>
       </div>
 
+      {canManage && (
+        <div
+          role="tablist"
+          aria-label="Panel operasional Capster"
+          className="flex gap-2 rounded-2xl border border-slate-800 bg-slate-900/60 p-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === 'orders'}
+            onClick={() => setActivePanel('orders')}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              activePanel === 'orders'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            Pesanan
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === 'members'}
+            onClick={() => setActivePanel('members')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              activePanel === 'members'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <BadgeCheck className="h-3.5 w-3.5" />
+            Member
+            {memberships.filter((membership) => membership.status === 'PENDING').length > 0 && (
+              <span className="rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                {memberships.filter((membership) => membership.status === 'PENDING').length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {canManage && activePanel === 'members' ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-white">Pengajuan CampusCut Pass</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Periksa pembayaran di WhatsApp/kanal yang disepakati sebelum mengaktifkan paket.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (!authToken) return;
+                setMembershipLoading(true);
+                void fetchStylistMemberships(authToken)
+                  .then(setMemberships)
+                  .catch((error: unknown) =>
+                    setMembershipError(
+                      error instanceof Error ? error.message : 'Gagal memuat membership.'
+                    )
+                  )
+                  .finally(() => setMembershipLoading(false));
+              }}
+              disabled={membershipLoading}
+              className="rounded-xl border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/40 disabled:opacity-50"
+            >
+              {membershipLoading ? 'Memuat...' : 'Muat ulang member'}
+            </button>
+          </div>
+
+          {membershipError && (
+            <p role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {membershipError}
+            </p>
+          )}
+
+          {membershipLoading && memberships.length === 0 ? (
+            <OrderListSkeleton />
+          ) : memberships.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center">
+              <p className="text-sm font-semibold text-slate-300">Belum ada membership aktif atau pengajuan baru.</p>
+            </div>
+          ) : (
+            <div className="grid gap-3 md:grid-cols-2">
+              {memberships.map((membership) => {
+                const pending = membership.status === 'PENDING';
+                return (
+                  <article
+                    key={membership.membership_id}
+                    className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-bold text-white">{membership.customer_name}</p>
+                        <p className="text-xs text-slate-400">{membership.customer_phone}</p>
+                      </div>
+                      <span
+                        className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                          pending
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {membership.status}
+                      </span>
+                    </div>
+                    <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-300">
+                          {membership.package_name}
+                        </span>
+                        <span className="text-sm font-bold text-white">
+                          {formatRupiah(membership.package_price)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-400">
+                        Sisa kuota {membership.quota_remaining}/{membership.quota_total}
+                        {membership.status === 'ACTIVE' &&
+                          ` · aktif sampai ${formatMemberDate(membership.expires_at)}`}
+                      </p>
+                      {membership.status === 'ACTIVE' && (
+                        <p className="mt-1 text-[11px] text-emerald-300">
+                          Diaktifkan oleh: {membership.activated_by_name || 'Nama tidak tersedia'}
+                          {' · '}
+                          {formatMembershipActivationDate(membership.activated_at) ||
+                            'Waktu tidak tersedia'}
+                        </p>
+                      )}
+                      {pending && membership.is_bundled && (
+                        <p className="mt-2 text-[11px] leading-relaxed text-amber-200">
+                          Paket ini didaftarkan bersama booking. Kuota pertama sudah dicadangkan;
+                          membership aktif otomatis setelah pembayaran booking dikonfirmasi.
+                        </p>
+                      )}
+                      {pending && !membership.is_bundled && (
+                        <button
+                          type="button"
+                          disabled={activatingMembershipId === membership.membership_id}
+                          onClick={() => void handleActivateMembership(membership.membership_id)}
+                          className="mt-3 w-full rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          {activatingMembershipId === membership.membership_id
+                            ? 'Mengaktifkan...'
+                            : 'Verifikasi Pembayaran & Aktifkan'}
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <>
       {canManage && (
         <section
           aria-label="Ringkasan pesanan Capster"
@@ -324,6 +706,7 @@ export function OrdersPage({
                   {filteredOrders.map((order) => {
                     const isBusy = busyId === order.id;
                     const isPending = order.status === 'PENDING';
+                    const membershipQuotaPaid = isMembershipQuotaPaid(order);
                     const whatsappLink = createOrderWhatsAppLink(
                       order.customer_phone,
                       order
@@ -346,6 +729,13 @@ export function OrdersPage({
                               {order.address_detail}
                             </p>
                           )}
+                          {canManage && authToken && (
+                            <HairProfileEditor
+                              order={order}
+                              authToken={authToken}
+                              onOrderUpdated={onOrderUpdated}
+                            />
+                          )}
                         </td>
                         <td className="px-4 py-3.5 align-top">
                           <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-200">
@@ -361,6 +751,20 @@ export function OrdersPage({
                           </span>
                           <p className="mt-1 font-medium text-slate-300">{order.booth_name}</p>
                           <p className="text-[11px] text-slate-500">{order.service_type}</p>
+                          <p className="text-[11px] font-medium text-sky-200">
+                            Gaya: {order.hair_style}
+                          </p>
+                          {order.membership_used && (
+                            <p className="text-[10px] font-semibold text-emerald-300">
+                              Potongan Kuota Member: −{formatRupiah(order.membership_discount)}
+                              {order.membership_quota_restored && ' · kuota dikembalikan'}
+                            </p>
+                          )}
+                          {order.membership_purchase_amount > 0 && (
+                            <p className="text-[10px] font-semibold text-amber-200">
+                              Pembelian CampusCut Pass: {formatRupiah(order.membership_purchase_amount)}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3.5 align-top font-mono font-semibold text-slate-200">
                           {Number(order.distance_km).toFixed(2)} km
@@ -372,9 +776,22 @@ export function OrdersPage({
                           <p className="text-[11px] text-slate-500">
                             Ongkir: {formatRupiah(order.delivery_fee)}
                           </p>
+                          {order.membership_discount > 0 && (
+                            <p className="text-[11px] text-emerald-300">
+                              Diskon member: −{formatRupiah(order.membership_discount)}
+                            </p>
+                          )}
+                          {order.membership_purchase_amount > 0 && (
+                            <p className="text-[11px] text-amber-200">
+                              Paket membership: {formatRupiah(order.membership_purchase_amount)}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3.5 align-top">
-                          <StatusBadge status={order.status} />
+                          <StatusBadge
+                            status={order.status}
+                            membershipQuotaPaid={membershipQuotaPaid}
+                          />
                         </td>
                         <td className="px-4 py-3.5 text-right align-top">
                           {canManage && (
@@ -400,27 +817,29 @@ export function OrdersPage({
                               </button>
                             </div>
                           )}
-                          {canManage && isPending ? (
+                          {canManage && (isPending || membershipQuotaPaid) ? (
                             <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => handleStatusChange(order.id, 'PAID')}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  'Lunasi'
-                                )}
-                              </button>
+                              {isPending && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleStatusChange(order.id, 'PAID')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    'Lunasi'
+                                  )}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => handleStatusChange(order.id, 'CANCELLED')}
                                 className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
                               >
-                                Batalkan
+                                {membershipQuotaPaid ? 'Batalkan · kuota kembali' : 'Batalkan'}
                               </button>
                             </div>
                           ) : canManage ? (
@@ -444,6 +863,7 @@ export function OrdersPage({
             {filteredOrders.map((order) => {
               const isBusy = busyId === order.id;
               const isPending = order.status === 'PENDING';
+              const membershipQuotaPaid = isMembershipQuotaPaid(order);
               const whatsappLink = createOrderWhatsAppLink(
                 order.customer_phone,
                 order
@@ -464,7 +884,10 @@ export function OrdersPage({
                         Jadwal: {formatWibDateTime(order.scheduled_at)}
                       </p>
                     </div>
-                    <StatusBadge status={order.status} />
+                    <StatusBadge
+                      status={order.status}
+                      membershipQuotaPaid={membershipQuotaPaid}
+                    />
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 p-3 text-xs">
@@ -492,9 +915,42 @@ export function OrdersPage({
                         <p className="text-slate-300">{order.address_detail}</p>
                       </div>
                     )}
+                    <div className="col-span-2">
+                      <p className="text-slate-500">Gaya Rambut</p>
+                      <p className="font-medium text-sky-200">{order.hair_style}</p>
+                      {order.membership_used && (
+                        <p className="mt-0.5 text-[11px] text-emerald-300">
+                          Potongan Kuota Member −{formatRupiah(order.membership_discount)}
+                          {order.membership_quota_restored && ' · kuota dikembalikan'}
+                        </p>
+                      )}
+                      {order.membership_purchase_amount > 0 && (
+                        <p className="mt-0.5 text-[11px] text-amber-200">
+                          Pembelian CampusCut Pass: {formatRupiah(order.membership_purchase_amount)}
+                        </p>
+                      )}
+                    </div>
+                    {order.hair_profile_notes && (
+                      <div className="col-span-2 rounded-lg bg-sky-500/5 p-2.5">
+                        <p className="text-[10px] font-semibold text-sky-200">
+                          Catatan Gaya Terakhir{order.hair_profile_style ? ` · ${order.hair_profile_style}` : ''}
+                        </p>
+                        <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-300">
+                          {order.hair_profile_notes}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {canManage && (
+                    <div className="space-y-2">
+                    {authToken && (
+                      <HairProfileEditor
+                        order={order}
+                        authToken={authToken}
+                        onOrderUpdated={onOrderUpdated}
+                      />
+                    )}
                     <div className="flex flex-wrap gap-2">
                       {whatsappLink && (
                         <a
@@ -516,6 +972,7 @@ export function OrdersPage({
                         {copiedOrderId === order.id ? 'Tersalin' : 'Salin ringkasan'}
                       </button>
                     </div>
+                    </div>
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -526,23 +983,25 @@ export function OrdersPage({
                       </p>
                     </div>
 
-                    {canManage && isPending && (
+                    {canManage && (isPending || membershipQuotaPaid) && (
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleStatusChange(order.id, 'PAID')}
-                          className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-                        >
-                          {isBusy ? 'Memproses...' : 'Lunasi'}
-                        </button>
+                        {isPending && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleStatusChange(order.id, 'PAID')}
+                            className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+                          >
+                            {isBusy ? 'Memproses...' : 'Lunasi'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleStatusChange(order.id, 'CANCELLED')}
                           className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 disabled:opacity-50"
                         >
-                          Batalkan
+                          {membershipQuotaPaid ? 'Batalkan · kuota kembali' : 'Batalkan'}
                         </button>
                       </div>
                     )}
@@ -551,6 +1010,8 @@ export function OrdersPage({
               );
             })}
           </div>
+        </>
+      )}
         </>
       )}
     </div>

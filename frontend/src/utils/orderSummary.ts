@@ -38,6 +38,7 @@ export function formatOrderSummary(order: Order): string {
     `No. HP: ${order.customer_phone}`,
     `Mode layanan: ${mode}`,
     `Jenis layanan: ${order.service_type}`,
+    `Gaya rambut: ${order.hair_style || 'Custom / Konsultasi di Tempat'}`,
     `Booth: ${order.booth_name}`,
     `Koordinat booth: ${formatCoordinates(order.booth_latitude, order.booth_longitude) || 'Tidak tersedia'}`
   ];
@@ -57,13 +58,36 @@ export function formatOrderSummary(order: Order): string {
   }
 
   lines.push(
+    `Tarif dasar: ${formatRupiah(order.base_price)}`,
     `Jadwal: ${formatWibDateTime(order.scheduled_at)}`,
     `Capster: ${order.stylist_name || 'Belum ditetapkan'}`
   );
+  if (order.membership_used && order.membership_discount > 0) {
+    lines.push(
+      `CampusCut Pass: ${order.membership_package_name || 'Kuota member'}`,
+      `Potongan Kuota Member: -${formatRupiah(order.membership_discount)}`
+    );
+    if (order.membership_purchase_amount > 0) {
+      lines.push(
+        `Pembelian CampusCut Pass: ${formatRupiah(order.membership_purchase_amount)}`,
+        'Status membership: aktif setelah pembayaran booking dikonfirmasi'
+      );
+    }
+    if (order.membership_quota_restored) {
+      lines.push('Kuota membership dikembalikan karena pesanan dibatalkan.');
+    }
+  }
+  if (order.hair_profile_notes) {
+    lines.push(`Catatan gaya terakhir: ${order.hair_profile_notes}`);
+  }
   if (order.stylist_phone) lines.push(`No. Capster: ${order.stylist_phone}`);
   lines.push(
     `Total biaya: ${formatRupiah(order.total_price)}`,
-    `Status: ${order.status}`
+    `Status: ${
+      order.status === 'PAID' && order.membership_used && Number(order.total_price) === 0
+        ? 'PAID (Lunas via Kuota Member)'
+        : order.status
+    }`
   );
   return lines.join('\n');
 }

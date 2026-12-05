@@ -2,6 +2,15 @@ export type ServiceMode = 'HOME_SERVICE' | 'BOOTH';
 export type OrderStatus = 'PENDING' | 'PAID' | 'CANCELLED';
 export type ActivePage = 'home' | 'booking' | 'orders';
 export type UserRole = 'CUSTOMER' | 'STYLIST';
+export type MembershipPackageCode = 'REGULAR_1' | 'NEAT_2';
+export type MembershipStatus = 'PENDING' | 'ACTIVE' | 'EXPIRED';
+export type HairStyleCode =
+  | 'TWO_BLOCK'
+  | 'FRENCH_CROP'
+  | 'TAPER_FADE'
+  | 'MULLET'
+  | 'BUZZ_CUT'
+  | 'CUSTOM';
 
 export interface CustomerSession {
   role: 'CUSTOMER';
@@ -64,6 +73,19 @@ export interface Order {
   notes: string | null;
   distance_km: number;
   base_price: number;
+  membership_discount: number;
+  membership_purchase_amount: number;
+  membership_id: number | null;
+  membership_quota_remaining: number | null;
+  membership_quota_total: number | null;
+  membership_used: boolean;
+  membership_quota_restored: boolean;
+  membership_package_name: string | null;
+  membership_status: MembershipStatus | null;
+  hair_style_code: HairStyleCode;
+  hair_style: string;
+  hair_profile_style: string | null;
+  hair_profile_notes: string | null;
   delivery_fee: number;
   total_price: number;
   status: OrderStatus;
@@ -89,6 +111,7 @@ export interface AvailableStylist {
   booth_id: number;
   booth_name: string;
   distance_km: number;
+  distance_km_precise: number;
   delivery_fee: number;
 }
 
@@ -105,6 +128,10 @@ export interface CreateBookingPayload {
   customer_phone: string;
   service_mode: ServiceMode;
   service_type: string;
+  hair_style_code?: HairStyleCode;
+  use_membership_quota?: boolean;
+  membership_id?: number;
+  membership_bundle_package_code?: MembershipPackageCode;
   stylist_id: number;
   scheduled_at: number;
   booth_id?: number;
@@ -112,6 +139,37 @@ export interface CreateBookingPayload {
   longitude?: number;
   address_detail?: string;
   notes?: string;
+}
+
+export interface CustomerMembership {
+  membership_id: number;
+  customer_id: number;
+  customer_name: string;
+  customer_phone: string;
+  package_code: MembershipPackageCode;
+  package_name: string;
+  package_price: number;
+  quota_total: number;
+  quota_remaining: number;
+  status: MembershipStatus;
+  requested_at: string;
+  activated_at: string | null;
+  expires_at: string | null;
+  activated_by_name: string | null;
+  is_bundled: boolean;
+}
+
+export interface HairProfile {
+  preferred_style: string | null;
+  preference_notes: string;
+  updated_at: string;
+  updated_by_name: string | null;
+}
+
+export interface MembershipApplicationPayload {
+  customer_name: string;
+  customer_phone: string;
+  package_code: MembershipPackageCode;
 }
 
 export interface PriceCalculation {

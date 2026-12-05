@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  BadgeCheck,
   CalendarDays,
   CheckCircle2,
   Copy,
@@ -12,16 +13,28 @@ import {
   MessageCircle,
   Minimize2,
   Navigation,
+  RefreshCw,
   Scissors,
+  Sparkles,
   Store
 } from 'lucide-react';
 import { GeoMap } from '../components/GeoMap';
-import { createBooking, fetchBookingAvailability } from '../services/api';
+import {
+  createBooking,
+  createMembershipApplication,
+  fetchBookingAvailability,
+  fetchCustomerHairProfile,
+  fetchCustomerMembership
+} from '../services/api';
 import type {
   Booth,
   BookingSlot,
+  CustomerMembership,
   CustomerSession,
+  HairProfile,
+  HairStyleCode,
   LatLng,
+  MembershipPackageCode,
   Order,
   ServiceMode,
   ServiceZone
@@ -37,6 +50,7 @@ import {
   formatOrderSummary,
   formatWibDateTime
 } from '../utils/orderSummary';
+import { normalizeIndonesianPhone } from '../utils/phone';
 
 interface BookingPageProps {
   booths: Booth[];
@@ -61,6 +75,73 @@ const QUICK_KOS_PRESETS: { label: string; coords: LatLng }[] = [
   { label: 'Pusat Kota Pangkalpinang', coords: { lat: -2.1268, lng: 106.1112 } }
 ];
 
+const LOOKBOOK_STYLES: {
+  code: HairStyleCode;
+  name: string;
+  description: string;
+  faceRecommendation: string;
+}[] = [
+  {
+    code: 'TWO_BLOCK',
+    name: 'Two Block',
+    description: 'Samping lebih pendek dengan volume dan layer di bagian atas.',
+    faceRecommendation: 'Cocok untuk wajah oval atau persegi.'
+  },
+  {
+    code: 'FRENCH_CROP',
+    name: 'French Crop',
+    description: 'Potongan pendek bertekstur dengan poni depan yang rapi.',
+    faceRecommendation: 'Membantu menyeimbangkan wajah panjang atau oval.'
+  },
+  {
+    code: 'TAPER_FADE',
+    name: 'Taper Fade',
+    description: 'Gradasi halus di sisi dan tengkuk, bagian atas fleksibel.',
+    faceRecommendation: 'Fleksibel untuk hampir semua bentuk wajah.'
+  },
+  {
+    code: 'MULLET',
+    name: 'Mullet',
+    description: 'Sisi ringkas dengan bagian belakang lebih panjang.',
+    faceRecommendation: 'Cocok untuk wajah oval dan gaya yang ekspresif.'
+  },
+  {
+    code: 'BUZZ_CUT',
+    name: 'Buzz Cut',
+    description: 'Potongan sangat pendek, praktis dan mudah dirawat.',
+    faceRecommendation: 'Menonjolkan bentuk wajah oval atau persegi.'
+  },
+  {
+    code: 'CUSTOM',
+    name: 'Custom / Konsultasi',
+    description: 'Diskusikan referensi dan penyesuaian langsung dengan Capster.',
+    faceRecommendation: 'Capster membantu menyesuaikan dengan bentuk wajah.'
+  }
+];
+
+const CAMPUSCUT_PASS_PACKAGES: {
+  code: MembershipPackageCode;
+  name: string;
+  price: number;
+  quota: number;
+  benefit: string;
+}[] = [
+  {
+    code: 'REGULAR_1',
+    name: 'Paket Reguler',
+    price: 35000,
+    quota: 1,
+    benefit: '1x tarif dasar cukur ditanggung kuota member.'
+  },
+  {
+    code: 'NEAT_2',
+    name: 'Paket Rapi Terus',
+    price: 65000,
+    quota: 2,
+    benefit: '2x tarif dasar ditanggung; gratis ongkir Home-Service hingga 2 km.'
+  }
+];
+
 function getTodayWibDate(): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Jakarta',
@@ -68,6 +149,14 @@ function getTodayWibDate(): string {
     month: '2-digit',
     day: '2-digit'
   }).format(new Date());
+}
+
+function formatMembershipExpiry(expiresAt: string | null): string {
+  if (!expiresAt || !Number.isFinite(Date.parse(expiresAt))) return 'Belum diaktifkan';
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    dateStyle: 'medium'
+  }).format(new Date(expiresAt));
 }
 
 export function BookingPage({
@@ -81,6 +170,7 @@ export function BookingPage({
   const [customerName, setCustomerName] = useState(customerProfile.full_name);
   const [customerPhone, setCustomerPhone] = useState(customerProfile.phone_number);
   const [serviceType, setServiceType] = useState(SERVICE_TYPES[0]);
+  const [hairStyleCode, setHairStyleCode] = useState<HairStyleCode>('CUSTOM');
   const [scheduleDate, setScheduleDate] = useState(getTodayWibDate);
   const [slots, setSlots] = useState<BookingSlot[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
@@ -94,6 +184,18 @@ export function BookingPage({
   );
   const [customerPin, setCustomerPin] = useState<LatLng>(DEFAULT_KOS_PIN);
   const [mapExpanded, setMapExpanded] = useState(false);
+  const [customerMembership, setCustomerMembership] = useState<CustomerMembership | null>(null);
+  const [hairProfile, setHairProfile] = useState<HairProfile | null>(null);
+  const [memberLoading, setMemberLoading] = useState(true);
+  const [membershipStatusVerified, setMembershipStatusVerified] = useState(false);
+  const [membershipRefreshCount, setMembershipRefreshCount] = useState(0);
+  const [membershipSubmitting, setMembershipSubmitting] = useState(false);
+  const [membershipFeedback, setMembershipFeedback] = useState<string | null>(null);
+  const [membershipError, setMembershipError] = useState<string | null>(null);
+  const [membershipWhatsAppUrl, setMembershipWhatsAppUrl] = useState<string | null>(null);
+  const [useMembershipQuota, setUseMembershipQuota] = useState(false);
+  const [membershipBundlePackageCode, setMembershipBundlePackageCode] =
+    useState<MembershipPackageCode | null>(null);
   const [addressDetail, setAddressDetail] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -127,6 +229,67 @@ export function BookingPage({
       : pricingEstimate;
 
   const isOutOfZone = serviceMode === 'HOME_SERVICE' && !pricing.insideZone;
+  const activeMembership =
+    customerMembership?.status === 'ACTIVE' &&
+    customerMembership.expires_at &&
+    Date.parse(customerMembership.expires_at) > Date.now()
+      ? customerMembership
+      : null;
+  const membershipCanBeUsed =
+    Boolean(
+      activeMembership &&
+        activeMembership.quota_remaining > 0 &&
+        serviceType !== 'Haircare & Hair Tonic Treatment'
+    );
+  const selectedBundlePackage =
+    CAMPUSCUT_PASS_PACKAGES.find(
+      (membershipPackage) => membershipPackage.code === membershipBundlePackageCode
+    ) || null;
+  const canBundleMembership =
+    membershipStatusVerified &&
+    (!customerMembership || customerMembership.status === 'EXPIRED');
+  const hasMembershipBundle = Boolean(selectedBundlePackage && canBundleMembership);
+  const membershipDistanceKm = selectedStylist?.distance_km_precise ?? pricing.distanceKm;
+  const membershipDiscount =
+    (useMembershipQuota && membershipCanBeUsed) || hasMembershipBundle
+      ? pricing.basePrice
+      : 0;
+  const membershipDeliveryWaiver =
+    ((useMembershipQuota && activeMembership?.package_code === 'NEAT_2') ||
+      (hasMembershipBundle && selectedBundlePackage?.code === 'NEAT_2')) &&
+    serviceMode === 'HOME_SERVICE' &&
+    membershipDistanceKm <= 2;
+  const estimatedDeliveryFee =
+    serviceMode === 'HOME_SERVICE'
+      ? membershipDeliveryWaiver
+        ? 0
+        : pricing.deliveryFee
+      : 0;
+  const estimatedTotal =
+    pricing.basePrice -
+    membershipDiscount +
+    estimatedDeliveryFee +
+    (hasMembershipBundle ? selectedBundlePackage?.price || 0 : 0);
+  const pendingMembershipWhatsappUrl =
+    customerMembership?.status === 'PENDING'
+      ? `https://wa.me/${BUSINESS_WHATSAPP_NUMBER}?${new URLSearchParams({
+          text: [
+            customerMembership.is_bundled
+              ? 'KONFIRMASI PEMBAYARAN BOOKING + CAMPUSCUT PASS'
+              : 'KONFIRMASI PEMBAYARAN CAMPUSCUT PASS',
+            `ID pengajuan: ${customerMembership.membership_id}`,
+            `Nama: ${customerMembership.customer_name}`,
+            `No. HP: ${customerMembership.customer_phone}`,
+            `Paket: ${customerMembership.package_name}`,
+            `Harga: ${formatRupiah(customerMembership.package_price)}`,
+            `Kuota: ${customerMembership.quota_total}x layanan`,
+            ...(customerMembership.is_bundled
+              ? ['Kuota pertama telah dicadangkan untuk booking terkait.']
+              : []),
+            'Status: PENDING'
+          ].join('\n')
+        })}`
+      : null;
   const businessWhatsAppLink = successOrder
     ? createOrderWhatsAppLink(BUSINESS_WHATSAPP_NUMBER, successOrder)
     : null;
@@ -134,6 +297,76 @@ export function BookingPage({
     successOrder?.stylist_phone
       ? createOrderWhatsAppLink(successOrder.stylist_phone, successOrder)
       : null;
+  const successPaymentLabel =
+    successOrder?.status === 'PAID' &&
+    successOrder.membership_used &&
+    Number(successOrder.total_price) === 0
+      ? 'PAID · Lunas via Kuota Member'
+      : successOrder?.status;
+
+  useEffect(() => {
+    const phone = normalizeIndonesianPhone(customerPhone);
+    setCustomerMembership(null);
+    setHairProfile(null);
+    setMembershipStatusVerified(false);
+    setUseMembershipQuota(false);
+    setMembershipWhatsAppUrl(null);
+    setMembershipFeedback(null);
+    if (!phone) {
+      setMemberLoading(false);
+      return;
+    }
+
+    let active = true;
+    setMemberLoading(true);
+    setMembershipError(null);
+    const timeout = window.setTimeout(() => {
+      void Promise.allSettled([
+        fetchCustomerMembership(phone),
+        fetchCustomerHairProfile(phone)
+      ])
+        .then(([membershipResult, profileResult]) => {
+          if (!active) return;
+          const errors: string[] = [];
+          if (membershipResult.status === 'fulfilled') {
+            setCustomerMembership(membershipResult.value);
+            setMembershipStatusVerified(true);
+          } else {
+            errors.push(
+              membershipResult.reason instanceof Error
+                ? membershipResult.reason.message
+                : 'Gagal memeriksa status membership.'
+            );
+          }
+          if (profileResult.status === 'fulfilled') {
+            setHairProfile(profileResult.value);
+          } else {
+            errors.push(
+              profileResult.reason instanceof Error
+                ? profileResult.reason.message
+                : 'Gagal memuat catatan gaya terakhir.'
+            );
+          }
+          setMembershipError(errors.length ? errors.join(' ') : null);
+        })
+        .finally(() => {
+          if (active) setMemberLoading(false);
+        });
+    }, 350);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [customerPhone, membershipRefreshCount]);
+
+  useEffect(() => {
+    if (!membershipCanBeUsed) setUseMembershipQuota(false);
+  }, [membershipCanBeUsed]);
+
+  useEffect(() => {
+    if (!canBundleMembership) setMembershipBundlePackageCode(null);
+  }, [canBundleMembership]);
 
   useEffect(() => {
     let active = true;
@@ -224,6 +457,48 @@ export function BookingPage({
     }
   };
 
+  const handleMembershipApplication = async (packageCode: MembershipPackageCode) => {
+    const normalizedPhone = normalizeIndonesianPhone(customerPhone);
+    if (!normalizedPhone || customerName.trim().length < 2) {
+      setMembershipError('Periksa nama dan nomor WhatsApp sebelum mendaftar CampusCut Pass.');
+      return;
+    }
+
+    setMembershipSubmitting(true);
+    setMembershipBundlePackageCode(null);
+    setMembershipError(null);
+    setMembershipFeedback(null);
+    setMembershipWhatsAppUrl(null);
+    try {
+      const result = await createMembershipApplication({
+        customer_name: customerName.trim(),
+        customer_phone: normalizedPhone,
+        package_code: packageCode
+      });
+      setCustomerMembership(result.membership);
+      setMembershipFeedback(result.message);
+      const summary = [
+        'PENDAFTARAN CAMPUSCUT PASS',
+        `ID pengajuan: ${result.membership.membership_id}`,
+        `Nama: ${result.membership.customer_name}`,
+        `No. HP: ${result.membership.customer_phone}`,
+        `Paket: ${result.membership.package_name}`,
+        `Harga: ${formatRupiah(result.membership.package_price)}`,
+        `Kuota: ${result.membership.quota_total}x layanan`,
+        'Status: PENDING - menunggu verifikasi pembayaran'
+      ].join('\n');
+      setMembershipWhatsAppUrl(
+        `https://wa.me/${BUSINESS_WHATSAPP_NUMBER}?${new URLSearchParams({ text: summary })}`
+      );
+    } catch (error) {
+      setMembershipError(
+        error instanceof Error ? error.message : 'Gagal mengajukan CampusCut Pass.'
+      );
+    } finally {
+      setMembershipSubmitting(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -252,6 +527,19 @@ export function BookingPage({
         return;
       }
     }
+    if (membershipBundlePackageCode && !canBundleMembership) {
+      setErrorMessage(
+        'Nomor ini memiliki pengajuan atau membership aktif. Perbarui status member atau gunakan kuota yang tersedia.'
+      );
+      return;
+    }
+    if (
+      membershipBundlePackageCode &&
+      serviceType === 'Haircare & Hair Tonic Treatment'
+    ) {
+      setErrorMessage('CampusCut Pass hanya dapat dibundel dengan layanan cukur.');
+      return;
+    }
 
     const activeSlot = slots.find((slot) => slot.scheduled_at === selectedSlot);
     if (!activeSlot?.available) {
@@ -270,6 +558,12 @@ export function BookingPage({
         customer_phone: customerPhone.trim(),
         service_mode: serviceMode,
         service_type: serviceType,
+        hair_style_code: hairStyleCode,
+        use_membership_quota: useMembershipQuota,
+        membership_id: useMembershipQuota ? activeMembership?.membership_id : undefined,
+        membership_bundle_package_code: hasMembershipBundle
+          ? selectedBundlePackage?.code
+          : undefined,
         stylist_id: selectedStylist.stylist_id,
         scheduled_at: activeSlot.scheduled_at,
         booth_id: serviceMode === 'BOOTH' ? selectedBoothId : undefined,
@@ -281,6 +575,26 @@ export function BookingPage({
 
       setSuccessOrder(result.order);
       onBookingCreated(result.order);
+      if (result.membership) {
+        setCustomerMembership(result.membership);
+        setMembershipFeedback(
+          'Pengajuan bundling tersimpan. Membership akan aktif otomatis setelah pembayaran booking dikonfirmasi Capster.'
+        );
+        setMembershipWhatsAppUrl(null);
+      } else if (result.order.membership_used && customerMembership) {
+        setCustomerMembership({
+          ...customerMembership,
+          quota_remaining: Math.max(0, customerMembership.quota_remaining - 1)
+        });
+      }
+      if (result.order.hair_profile_notes) {
+        setHairProfile({
+          preferred_style: result.order.hair_profile_style,
+          preference_notes: result.order.hair_profile_notes,
+          updated_at: new Date().toISOString(),
+          updated_by_name: result.order.stylist_name
+        });
+      }
       setAddressDetail('');
       setNotes('');
     } catch (err) {
@@ -315,7 +629,7 @@ export function BookingPage({
               <p className="text-xs text-emerald-300/90">
                 Jadwal: {formatWibDateTime(successOrder.scheduled_at)} • Booth:{' '}
                 {successOrder.booth_name} • Capster: {successOrder.stylist_name || 'Belum ditetapkan'} •
-                {' '}Total: {formatRupiah(successOrder.total_price)} ({successOrder.status})
+                {' '}Total: {formatRupiah(successOrder.total_price)} ({successPaymentLabel})
               </p>
             </div>
           </div>
@@ -431,23 +745,228 @@ export function BookingPage({
             </div>
 
             <div>
-              <label
-                htmlFor="customer_phone"
-                className="mb-1.5 block text-xs font-medium text-slate-300"
-              >
-                No. WhatsApp
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label
+                  htmlFor="customer_phone"
+                  className="text-xs font-medium text-slate-300"
+                >
+                  No. WhatsApp
+                </label>
+                <button
+                  type="button"
+                  disabled={memberLoading}
+                  onClick={() => {
+                    setMemberLoading(true);
+                    setMembershipStatusVerified(false);
+                    setMembershipError(null);
+                    setMembershipRefreshCount((count) => count + 1);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:border-emerald-500/40 hover:text-emerald-300 disabled:cursor-wait disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${memberLoading ? 'animate-spin' : ''}`} />
+                  Cek Status
+                </button>
+              </div>
               <input
                 id="customer_phone"
                 type="tel"
                 required
                 value={customerPhone}
-                onChange={(e) => setCustomerPhone(e.target.value)}
+                onChange={(e) => {
+                  setMembershipBundlePackageCode(null);
+                  setMembershipStatusVerified(false);
+                  setCustomerMembership(null);
+                  setUseMembershipQuota(false);
+                  setCustomerPhone(e.target.value);
+                }}
                 placeholder="0812xxxxxxxx"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none focus:ring-1 focus:ring-emerald-500"
               />
             </div>
           </div>
+
+          <section className="space-y-3 rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.04] p-4">
+            <div className="flex items-start gap-3">
+              <span className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2 text-emerald-300">
+                <BadgeCheck className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-bold text-white">CampusCut Pass</h2>
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-400">
+                  Membership bulanan berlaku 30 hari sejak Capster mengaktifkan setelah
+                  memverifikasi pembayaran.
+                </p>
+              </div>
+            </div>
+
+            {memberLoading ? (
+              <p role="status" className="text-xs text-slate-400">
+                Memeriksa status membership...
+              </p>
+            ) : activeMembership ? (
+              <div className="rounded-xl border border-emerald-500/30 bg-slate-950/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                    <BadgeCheck className="h-3.5 w-3.5" />
+                    Member Aktif
+                  </span>
+                  <span className="text-xs font-semibold text-white">
+                    Sisa Kuota: {activeMembership.quota_remaining}/{activeMembership.quota_total}
+                  </span>
+                </div>
+                <p className="mt-2 text-xs text-slate-300">
+                  {activeMembership.package_name} · aktif sampai{' '}
+                  {formatMembershipExpiry(activeMembership.expires_at)}
+                </p>
+                <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-lg border border-slate-800 bg-slate-900 p-3 text-xs text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={useMembershipQuota}
+                    disabled={!membershipCanBeUsed}
+                    onChange={(event) => setUseMembershipQuota(event.target.checked)}
+                    className="mt-0.5 accent-emerald-500"
+                  />
+                  <span>
+                    Gunakan 1 kuota untuk menanggung tarif dasar
+                    {activeMembership.package_code === 'NEAT_2' &&
+                      serviceMode === 'HOME_SERVICE' &&
+                      membershipDistanceKm <= 2 &&
+                      ' dan ongkir Home-Service (jarak maksimal 2 km)'}
+                    {!membershipCanBeUsed &&
+                      (activeMembership.quota_remaining <= 0
+                        ? ' — kuota sudah habis'
+                        : ' — kuota hanya untuk layanan cukur')}
+                  </span>
+                </label>
+              </div>
+            ) : customerMembership?.status === 'PENDING' ? (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+                <p className="text-xs font-bold text-amber-200">
+                  {customerMembership.is_bundled
+                    ? `Bundling ${customerMembership.package_name} menunggu pembayaran booking.`
+                    : `Pengajuan ${customerMembership.package_name} menunggu verifikasi pembayaran.`}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {customerMembership.is_bundled
+                    ? 'Kuota pertama sudah dicadangkan untuk booking ini; Capster akan mengaktifkan membership saat pembayaran booking dikonfirmasi.'
+                    : 'Kuota dan masa aktif dimulai setelah Capster mengonfirmasi pembayaran.'}
+                </p>
+                {pendingMembershipWhatsappUrl && (
+                  <a
+                    href={pendingMembershipWhatsappUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    Konfirmasi via WhatsApp
+                  </a>
+                )}
+              </div>
+            ) : customerMembership?.status === 'EXPIRED' ? (
+              <p className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-400">
+                Membership sebelumnya telah berakhir. Pilih paket untuk mengajukan kembali.
+              </p>
+            ) : null}
+
+            {membershipError && (
+              <p role="alert" className="text-xs text-rose-300">
+                {membershipError}
+              </p>
+            )}
+            {membershipFeedback && (
+              <p role="status" className="text-xs text-emerald-300">
+                {membershipFeedback}
+              </p>
+            )}
+            {membershipWhatsAppUrl && customerMembership?.status === 'PENDING' && (
+              <a
+                href={membershipWhatsAppUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-emerald-400"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                Lanjutkan Konfirmasi WhatsApp
+              </a>
+            )}
+
+            {!memberLoading &&
+              membershipStatusVerified &&
+              (!customerMembership || customerMembership.status === 'EXPIRED') && (
+                <>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {CAMPUSCUT_PASS_PACKAGES.map((membershipPackage) => (
+                    <div
+                      key={membershipPackage.code}
+                      className="flex flex-col rounded-xl border border-slate-800 bg-slate-950/70 p-3"
+                    >
+                      <p className="text-xs font-bold text-white">{membershipPackage.name}</p>
+                      <p className="mt-1 text-lg font-extrabold text-emerald-300">
+                        {formatRupiah(membershipPackage.price)}
+                      </p>
+                      <p className="mt-1 min-h-10 text-[11px] leading-relaxed text-slate-400">
+                        {membershipPackage.benefit}
+                      </p>
+                      <button
+                        type="button"
+                        aria-pressed={membershipBundlePackageCode === membershipPackage.code}
+                        disabled={
+                          membershipSubmitting ||
+                          serviceType === 'Haircare & Hair Tonic Treatment'
+                        }
+                        onClick={() => {
+                          setMembershipBundlePackageCode((current) =>
+                            current === membershipPackage.code ? null : membershipPackage.code
+                          );
+                          setUseMembershipQuota(false);
+                          setMembershipError(null);
+                        }}
+                        className={`mt-3 rounded-lg border px-3 py-2 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                          membershipBundlePackageCode === membershipPackage.code
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                            : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                        }`}
+                      >
+                        {membershipBundlePackageCode === membershipPackage.code
+                          ? 'Dipilih untuk Pesanan Ini'
+                          : 'Daftar + Pesan Sekarang'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={membershipSubmitting}
+                        onClick={() => void handleMembershipApplication(membershipPackage.code)}
+                        className="mt-2 rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition hover:border-slate-600 hover:bg-slate-900 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {membershipSubmitting ? 'Mengajukan...' : 'Daftar Mandiri'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                {membershipBundlePackageCode &&
+                  serviceType === 'Haircare & Hair Tonic Treatment' && (
+                    <p className="text-xs text-amber-200">
+                      Ubah pilihan layanan ke layanan cukur untuk memakai bundling CampusCut Pass.
+                    </p>
+                  )}
+              </>
+              )}
+          </section>
+
+          {hairProfile && (
+            <section className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3.5">
+              <div className="flex items-center gap-2 text-xs font-bold text-sky-200">
+                <Sparkles className="h-4 w-4" />
+                Catatan Gaya Terakhir
+              </div>
+              <p className="mt-2 text-sm font-semibold text-white">
+                {hairProfile.preferred_style || 'Preferensi pelanggan'}
+              </p>
+              <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-300">
+                {hairProfile.preference_notes}
+              </p>
+            </section>
+          )}
 
           <div>
             <label
@@ -472,6 +991,41 @@ export function BookingPage({
               </select>
             </div>
           </div>
+
+          <fieldset>
+            <legend className="mb-2 text-xs font-medium text-slate-300">
+              Lookbook — Pilih Gaya Rambut
+            </legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {LOOKBOOK_STYLES.map((style) => {
+                const selected = hairStyleCode === style.code;
+                return (
+                  <button
+                    key={style.code}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setHairStyleCode(style.code)}
+                    className={`rounded-xl border p-3 text-left transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                      selected
+                        ? 'border-emerald-500/60 bg-emerald-500/10'
+                        : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 text-xs font-bold text-white">
+                      <Scissors className="h-3.5 w-3.5 text-emerald-300" />
+                      {style.name}
+                    </span>
+                    <span className="mt-1 block text-[11px] leading-relaxed text-slate-400">
+                      {style.description}
+                    </span>
+                    <span className="mt-1 block text-[10px] leading-relaxed text-slate-500">
+                      {style.faceRecommendation}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
 
           <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-300">
@@ -708,7 +1262,7 @@ export function BookingPage({
                     <span className="font-mono font-semibold">
                       {pricing.distanceKm.toFixed(2)} km
                     </span>
-                    {' · '}estimasi ongkir {formatRupiah(pricing.deliveryFee)}
+                    {' · '}estimasi ongkir {formatRupiah(estimatedDeliveryFee)}
                   </p>
                 )}
               </div>
@@ -778,6 +1332,32 @@ export function BookingPage({
                   {formatRupiah(pricing.basePrice)}
                 </span>
               </div>
+              {membershipDiscount > 0 && (
+                <div className="flex items-start justify-between gap-4 text-emerald-300">
+                  <span>
+                    Potongan Kuota Member
+                    <span className="mt-0.5 block text-[11px] text-slate-500">
+                      1 kuota {selectedBundlePackage?.name || activeMembership?.package_name} menanggung tarif cukur
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-medium">
+                    −{formatRupiah(membershipDiscount)}
+                  </span>
+                </div>
+              )}
+              {hasMembershipBundle && selectedBundlePackage && (
+                <div className="flex items-start justify-between gap-4 text-sky-200">
+                  <span>
+                    Pembelian CampusCut Pass
+                    <span className="mt-0.5 block text-[11px] text-slate-500">
+                      {selectedBundlePackage.name} · membership aktif setelah pembayaran booking
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-medium">
+                    {formatRupiah(selectedBundlePackage.price)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-start justify-between gap-4 text-slate-300">
                 <span>
                   Ongkir jarak Haversine
@@ -789,7 +1369,7 @@ export function BookingPage({
                 </span>
                 <span className="shrink-0 font-medium text-white">
                   {serviceMode === 'HOME_SERVICE'
-                    ? formatRupiah(pricing.deliveryFee)
+                    ? formatRupiah(estimatedDeliveryFee)
                     : 'Gratis'}
                 </span>
               </div>
@@ -799,7 +1379,7 @@ export function BookingPage({
               <div className="flex items-center justify-between gap-3">
                 <span className="text-sm font-bold text-slate-200">Total Biaya</span>
                 <span className="text-xl font-extrabold tracking-tight text-emerald-300">
-                  {formatRupiah(pricing.totalPrice)}
+                  {formatRupiah(estimatedTotal)}
                 </span>
               </div>
               <p className="mt-1 text-right text-[10px] text-slate-500">
@@ -836,7 +1416,11 @@ export function BookingPage({
                 Memvalidasi Zona &amp; Mengirim Pesanan...
               </>
             ) : (
-              <>Konfirmasi Pesanan ({formatRupiah(pricing.totalPrice)})</>
+              hasMembershipBundle
+                ? <>Daftar Pass &amp; Pesan ({formatRupiah(estimatedTotal)})</>
+                : useMembershipQuota && estimatedTotal === 0
+                  ? 'Konfirmasi Pesanan · Lunas via Kuota Member'
+                  : <>Konfirmasi Pesanan ({formatRupiah(estimatedTotal)})</>
             )}
           </button>
         </form>

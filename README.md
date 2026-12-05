@@ -31,6 +31,8 @@ cd campuscut_care
 - Slot booking 30 menit dengan durasi layanan 60 menit, mengikuti jam operasional booth dan ketersediaan Capster; setiap Capster ditugaskan ke satu booth.
 - Customer Home-Service dapat memilih Capster yang masih tersedia pada slot. Ongkir dihitung dari jarak lokasi Customer ke booth tugas Capster, sementara booking di booth otomatis memakai Capster tetap lokasi itu.
 - Dashboard Customer dan Capster, status pesanan, ringkasan biaya, serta tautan/copy konfirmasi WhatsApp.
+- CampusCut Pass: Paket Reguler 1x dan Paket Rapi Terus 2x, pendaftaran bundling dengan booking pertama, aktivasi otomatis setelah pembayaran dikonfirmasi Capster, pemakaian kuota untuk layanan cukur, serta pengembalian kuota jika order dibatalkan sebelum dibayar.
+- Lookbook gaya Two Block, French Crop, Taper Fade, Mullet, Buzz Cut, dan Custom; Capster dapat menyimpan Hair Profile untuk referensi booking berikutnya.
 - Login Customer tanpa akun (nama dan nomor HP) serta login Capster dengan nama dan password angka; endpoint operasional Capster memakai token sesi.
 
 ## Data dan Tarif
@@ -40,10 +42,13 @@ Backend menggunakan MySQL 8 dengan data spasial. Tabel utama yang dipakai melipu
 - Harga dasar layanan: **Rp35.000**.
 - Layanan di booth: tanpa ongkos kirim.
 - Home-Service: **Rp2.000/km**, dengan ongkos minimum **Rp2.000**; total dihitung backend berdasarkan jarak booth dan lokasi pelanggan.
+- CampusCut Pass: Paket Reguler **Rp35.000 / 1 kuota**, Paket Rapi Terus **Rp65.000 / 2 kuota**. Setiap kuota menanggung tarif dasar layanan cukur; Paket Rapi Terus juga menanggung ongkir Home-Service sampai 2 km. Aktivasi Capster memulai masa aktif 30 hari, dan pembatalan order mengembalikan kuota yang dipakai satu kali.
 
 Pastikan schema MySQL yang dipakai sesuai dengan tabel runtime backend. [Panduan Backend](./backend/README.md) memuat login, migrasi aditif, dan konfigurasi; jangan menganggap `backend/database.sql` sebagai migrasi untuk database aktif.
 
 Untuk menyiapkan tiga Capster dan relasi booth, jalankan migrasi `backend/migrations/003_stylist_booth_assignments.sql`, tugaskan akun Capster lama dengan `backend/scripts/assign-stylist-booth.js`, lalu buat akun yang belum ada melalui `backend/scripts/create-stylist.js`. Langkah lengkap dan query verifikasi ada di [Panduan Backend](./backend/README.md#tiga-capster-dan-penugasan-booth). Migrasi dan provisioning dijalankan secara lokal oleh administrator; password tidak perlu dibagikan.
+
+Untuk menambahkan tabel membership, kuota, dan Hair Profile pada skema runtime, jalankan migrasi aditif `004_memberships_lookbook_hair_profiles.sql`, `005_membership_activation_audit.sql`, lalu `006_bundled_membership_booking.sql` setelah backup. Perintah serta langkah verifikasi dan uji end-to-end ada di [Panduan Backend](./backend/README.md#campuscut-pass-lookbook-dan-hair-profile). Database aktif tidak dimigrasikan otomatis oleh aplikasi.
 
 ## Menjalankan secara Lokal
 
@@ -67,11 +72,11 @@ Prasyarat: Node.js, npm, dan MySQL 8 dengan dukungan spasial. Backend dan fronte
    npm install
    npm run dev
    ```
-4. Buka URL Vite yang ditampilkan terminal (umumnya `http://localhost:5173`). Backend default berjalan di `http://localhost:5000`.
+4. Buka URL Vite yang ditampilkan terminal (umumnya `http://localhost:5173`). API memakai path relatif `/api`, yang diteruskan Vite ke backend `http://localhost:5000`. Untuk akses dari HP melalui Dev Tunnels, forward hanya port frontend `5173`; biarkan `VITE_API_BASE_URL=/api` agar browser memakai proxy pada origin tunnel yang sama.
 
 ## Struktur Proyek
 
-- `frontend/` — React, TypeScript, Vite, Tailwind CSS, Lucide Icons, dan Leaflet.js (OpenStreetMap); URL API lokal diatur melalui `VITE_API_BASE_URL`.
+- `frontend/` — React, TypeScript, Vite, Tailwind CSS, Lucide Icons, dan Leaflet.js (OpenStreetMap); URL API default relatif `/api` diatur melalui `VITE_API_BASE_URL`.
 - `backend/` — Node.js, Express, `mysql2`, `cors`, `dotenv`, dan API untuk MySQL 8 Spatial.
 
 ## Menjalankan Backend

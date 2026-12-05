@@ -3,13 +3,16 @@ import type {
   BookingAvailabilityRequest,
   BookingSlot,
   CreateBookingPayload,
+  CustomerMembership,
+  HairProfile,
+  MembershipApplicationPayload,
   Order,
   OrderStatus,
   ServiceZone,
   StylistSession
 } from '../types';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 
 export class ApiResponseError extends Error {
   constructor(
@@ -22,7 +25,9 @@ export class ApiResponseError extends Error {
 }
 
 function buildUrl(path: string): string {
-  return `${API_BASE}${path}`;
+  const apiBase = API_BASE.endsWith('/api') ? API_BASE : `${API_BASE}/api`;
+  const endpoint = path.startsWith('/api/') ? path.slice('/api'.length) : path;
+  return `${apiBase}${endpoint}`;
 }
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
@@ -125,6 +130,7 @@ export async function fetchCustomerOrders(phoneNumber: string): Promise<Order[]>
 export async function createBooking(payload: CreateBookingPayload): Promise<{
   message: string;
   order: Order;
+  membership: CustomerMembership | null;
 }> {
   const response = await fetch(buildUrl('/api/bookings'), {
     method: 'POST',
@@ -132,6 +138,76 @@ export async function createBooking(payload: CreateBookingPayload): Promise<{
       'Content-Type': 'application/json'
     },
     body: JSON.stringify(payload)
+  });
+  return parseJsonResponse<{
+    message: string;
+    order: Order;
+    membership: CustomerMembership | null;
+  }>(response);
+}
+
+export async function fetchCustomerMembership(
+  phoneNumber: string
+): Promise<CustomerMembership | null> {
+  const query = `?phone=${encodeURIComponent(phoneNumber)}`;
+  const response = await fetch(buildUrl(`/api/customer/membership${query}`));
+  const data = await parseJsonResponse<{ membership: CustomerMembership | null }>(response);
+  return data.membership;
+}
+
+export async function createMembershipApplication(
+  payload: MembershipApplicationPayload
+): Promise<{ message: string; membership: CustomerMembership }> {
+  const response = await fetch(buildUrl('/api/memberships'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return parseJsonResponse<{ message: string; membership: CustomerMembership }>(response);
+}
+
+export async function fetchStylistMemberships(token: string): Promise<CustomerMembership[]> {
+  const response = await fetch(buildUrl('/api/stylist/memberships'), {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const data = await parseJsonResponse<{ memberships: CustomerMembership[] }>(response);
+  return data.memberships;
+}
+
+export async function activateMembership(
+  membershipId: number,
+  token: string
+): Promise<{ message: string; membership: CustomerMembership }> {
+  const response = await fetch(buildUrl(`/api/memberships/${membershipId}/activate`), {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  return parseJsonResponse<{ message: string; membership: CustomerMembership }>(response);
+}
+
+export async function fetchCustomerHairProfile(phoneNumber: string): Promise<HairProfile | null> {
+  const query = `?phone=${encodeURIComponent(phoneNumber)}`;
+  const response = await fetch(buildUrl(`/api/customer/hair-profile${query}`));
+  const data = await parseJsonResponse<{ profile: HairProfile | null }>(response);
+  return data.profile;
+}
+
+export async function updateOrderHairProfile(
+  orderId: number,
+  preferredStyleCode: string,
+  preferenceNotes: string,
+  token: string
+): Promise<{ message: string; order: Order }> {
+  const response = await fetch(buildUrl(`/api/orders/${orderId}/hair-profile`), {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      preferred_style_code: preferredStyleCode,
+      preference_notes: preferenceNotes
+    })
   });
   return parseJsonResponse<{ message: string; order: Order }>(response);
 }

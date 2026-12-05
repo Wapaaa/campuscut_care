@@ -99,7 +99,7 @@ export function App() {
       setDataError(
         error instanceof ApiResponseError
           ? `Backend/MySQL belum siap: ${error.message}`
-          : 'Tidak dapat menjangkau backend di localhost:5000.'
+          : 'Backend API belum terhubung. Pastikan backend berjalan dan proxy /api aktif.'
       );
       setLoadingBooths(false);
       setLoadingOrders(false);
