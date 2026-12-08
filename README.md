@@ -46,7 +46,7 @@ Backend menggunakan MySQL 8 dengan data spasial. Tabel utama yang dipakai melipu
 
 Pastikan schema MySQL yang dipakai sesuai dengan tabel runtime backend. [Panduan Backend](./backend/README.md) memuat login, migrasi aditif, dan konfigurasi; jangan menganggap `backend/database.sql` sebagai migrasi untuk database aktif.
 
-Untuk menyiapkan tiga Capster dan relasi booth, jalankan migrasi `backend/migrations/003_stylist_booth_assignments.sql`, tugaskan akun Capster lama dengan `backend/scripts/assign-stylist-booth.js`, lalu buat akun yang belum ada melalui `backend/scripts/create-stylist.js`. Langkah lengkap dan query verifikasi ada di [Panduan Backend](./backend/README.md#tiga-capster-dan-penugasan-booth). Migrasi dan provisioning dijalankan secara lokal oleh administrator; password tidak perlu dibagikan.
+Untuk menyiapkan tiga Capster dan relasi booth, jalankan migrasi `database/migrations/003_stylist_booth_assignments.sql`, tugaskan akun Capster lama dengan `backend/scripts/assign-stylist-booth.js`, lalu buat akun yang belum ada melalui `backend/scripts/create-stylist.js`. Langkah lengkap dan query verifikasi ada di [Panduan Backend](./backend/README.md#tiga-capster-dan-penugasan-booth). Migrasi dan provisioning dijalankan secara lokal oleh administrator; password tidak perlu dibagikan.
 
 Untuk menambahkan tabel membership, kuota, dan Hair Profile pada skema runtime, jalankan migrasi aditif `004_memberships_lookbook_hair_profiles.sql`, `005_membership_activation_audit.sql`, lalu `006_bundled_membership_booking.sql` setelah backup. Perintah serta langkah verifikasi dan uji end-to-end ada di [Panduan Backend](./backend/README.md#campuscut-pass-lookbook-dan-hair-profile). Database aktif tidak dimigrasikan otomatis oleh aplikasi.
 
@@ -77,7 +77,10 @@ Prasyarat: Node.js, npm, dan MySQL 8 dengan dukungan spasial. Backend dan fronte
 ## Struktur Proyek
 
 - `frontend/` — React, TypeScript, Vite, Tailwind CSS, Lucide Icons, dan Leaflet.js (OpenStreetMap); URL API default relatif `/api` diatur melalui `VITE_API_BASE_URL`.
-- `backend/` — Node.js, Express, `mysql2`, `cors`, `dotenv`, dan API untuk MySQL 8 Spatial.
+- `frontend/mobile/` — Aplikasi Android Kotlin/Compose dan konfigurasi Gradle.
+- `backend/` — Node.js, Express, `mysql2`, `cors`, `dotenv`, dan API untuk MySQL 8 Spatial; `backend/reference/` berisi backend referensi lama dan `backend/legacy-php/` menyimpan halaman PHP terdahulu.
+- `database/migrations/` — Migrasi SQL aditif untuk database runtime.
+- `package-lock.json` — Dipertahankan di root sesuai layout repository; instalasi dependency aplikasi dilakukan dari folder `backend/` dan `frontend/`, masing-masing memakai lockfile sendiri.
 
 ## Menjalankan Backend
 

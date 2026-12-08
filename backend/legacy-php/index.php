@@ -1,5 +1,5 @@
 <?php
-require_once 'config/database.php';
+require_once __DIR__ . '/config/database.php';
 
 $booths = $pdo->query("SELECT *, ST_X(coordinates) AS lat, ST_Y(coordinates) AS lng FROM popup_booths WHERE status = 'ACTIVE'")->fetchAll(PDO::FETCH_ASSOC);
 $zones = $pdo->query("SELECT * FROM service_zones")->fetchAll(PDO::FETCH_ASSOC);

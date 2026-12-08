@@ -461,7 +461,7 @@ app.post('/api/auth/stylist', limitStylistLogin, async (req, res) => {
     if (error.code === 'ER_BAD_FIELD_ERROR' && error.message.includes('access_pin_hash')) {
       return res.status(503).json({
         message:
-          'Kolom hash password belum tersedia. Jalankan backend/migrations/001_add_access_pin_hash.sql.'
+          'Kolom hash password belum tersedia. Jalankan database/migrations/001_add_access_pin_hash.sql.'
       });
     }
     console.error('Error authenticating stylist:', error);

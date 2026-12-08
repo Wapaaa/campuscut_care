@@ -85,6 +85,7 @@ export function App() {
   const [dataError, setDataError] = useState<string | null>(null);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [initialBoothId, setInitialBoothId] = useState<number | undefined>(undefined);
+  const [bookingFormKey, setBookingFormKey] = useState(0);
 
   const loadData = useCallback(async () => {
     if (!session) return;
@@ -236,10 +237,13 @@ export function App() {
           {activePage === 'booking' && (
             session.role === 'CUSTOMER' && (
               <BookingPage
+                key={bookingFormKey}
                 booths={booths}
                 zones={zones}
                 initialBoothId={initialBoothId}
                 customerProfile={session}
+                onGoToOrders={() => handleNavigate('orders')}
+                onStartNewBooking={() => setBookingFormKey((key) => key + 1)}
                 onBookingCreated={(newOrder) => {
                   setOrders((prev) => [newOrder, ...prev]);
                   setApiOnline(true);

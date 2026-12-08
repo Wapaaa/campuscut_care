@@ -132,7 +132,7 @@ fun BackendReferenceSheet(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "File lengkap juga tersedia di folder /backend-reference/ (schema.sql, server.js, package.json) untuk dihubungkan ke MySQL 8 lokal.",
+                        text = "File lengkap juga tersedia di folder /backend/reference/ (schema.sql, server.js, package.json) untuk dihubungkan ke MySQL 8 lokal.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -20,8 +20,9 @@
 
 - Customer masuk dengan nama dan nomor HP. Nomor dinormalisasi ke format `62...`; tanpa OTP, nomor tersebut hanya klaim identitas dan bukan verifikasi kepemilikan.
 - Capster masuk menggunakan nama yang terdaftar pada akun `STYLIST` dan password angka 8-64 digit; nomor HP tidak diminta saat login. Jika ada nama Capster yang sama, password harus mengidentifikasi tepat satu akun. Password ini numerik biasa, bukan PIN 4-6 digit. Sebelum login pertama kali, jalankan migrasi aditif terhadap database aktif:
-  ```bash
-  mysql -u root -p campuscut_care < migrations/001_add_access_pin_hash.sql
+  ```powershell
+  Set-Location 'C:\laragon\www\campuscut_care'
+  cmd /c "mysql -u root -p campuscut_care < database\migrations\001_add_access_pin_hash.sql"
   ```
 - Atur `AUTH_TOKEN_SECRET` di `.env` menjadi nilai acak minimal 32 byte. Buat nilai dengan `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` dari folder `backend/`; jangan commit nilai tersebut.
 - **Jika Capster lupa password:** password lama tidak dapat ditampilkan atau dipulihkan karena database hanya menyimpan hash scrypt. Admin dapat menyetel password baru lewat terminal PowerShell interaktif. Ganti nomor contoh dengan nomor HP akun Capster:
@@ -41,8 +42,8 @@ Sistem mendukung tepat tiga Capster aktif untuk tiga booth. Setiap Capster ditug
 
 Jalankan migrasi pemetaan setelah memastikan booth ketiga (`booths.id = 3`) memiliki nama, koordinat, dan jam operasional yang benar. Migrasi ini membuat tabel relasi baru serta mendaftarkan booth ketiga sebagai Pop-Up aktif tanpa mengubah pesanan lama:
 ```powershell
-Set-Location 'C:\laragon\www\campuscut_care\backend'
-cmd /c "mysql -u root -p campuscut_care < migrations\003_stylist_booth_assignments.sql"
+Set-Location 'C:\laragon\www\campuscut_care'
+cmd /c "mysql -u root -p campuscut_care < database\migrations\003_stylist_booth_assignments.sql"
 ```
 
 Tinjau booth aktif dan akun Capster sebelum menetapkan:
@@ -69,8 +70,8 @@ CLI meminta password secara tersembunyi dan hanya menyimpan hash. Jangan kirim a
 
 - Booking memakai slot WIB setiap 30 menit dengan durasi 60 menit. Sebelum memakai endpoint availability/booking versi ini, jalankan migrasi aditif yang menambahkan penanda jadwal serta menyimpan jenis layanan; pesanan lama tetap `is_scheduled=0` dan tidak dihitung sebagai reservasi baru:
   ```powershell
-  Set-Location 'C:\laragon\www\campuscut_care\backend'
-  cmd /c "mysql -u root -p campuscut_care < migrations\002_booking_schedule_index.sql"
+  Set-Location 'C:\laragon\www\campuscut_care'
+  cmd /c "mysql -u root -p campuscut_care < database\migrations\002_booking_schedule_index.sql"
   ```
   Periksa hasil tanpa menampilkan data pelanggan:
   ```sql
@@ -92,10 +93,10 @@ CLI meminta password secara tersembunyi dan hanya menyimpan hash. Jangan kirim a
 Fitur membership menggunakan tabel runtime `users` dan `booking_sessions`; jangan jalankan `database.sql` lama untuk mengganti database aktif. Setelah membuat backup, jalankan migrasi aditif baru dari PowerShell pada folder backend:
 
 ```powershell
-Set-Location 'C:\laragon\www\campuscut_care\backend'
-cmd /c "mysql -u root -p campuscut_care < migrations\004_memberships_lookbook_hair_profiles.sql"
-cmd /c "mysql -u root -p campuscut_care < migrations\005_membership_activation_audit.sql"
-cmd /c "mysql -u root -p campuscut_care < migrations\006_bundled_membership_booking.sql"
+Set-Location 'C:\laragon\www\campuscut_care'
+cmd /c "mysql -u root -p campuscut_care < database\migrations\004_memberships_lookbook_hair_profiles.sql"
+cmd /c "mysql -u root -p campuscut_care < database\migrations\005_membership_activation_audit.sql"
+cmd /c "mysql -u root -p campuscut_care < database\migrations\006_bundled_membership_booking.sql"
 ```
 
 Jika perintah `mysql` tidak dikenali Windows, buka phpMyAdmin/Workbench, pilih database `campuscut_care`, buka tab **SQL**, lalu jalankan isi file migrasi 006. Jangan menempelkan perintah PowerShell `cmd /c` ke editor SQL.
