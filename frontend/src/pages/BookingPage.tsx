@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   BadgeCheck,
@@ -652,182 +653,194 @@ export function BookingPage({
         </p>
       </div>
 
-      {successOrder && (
-        <div className="success-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center overflow-y-auto bg-slate-950/85 p-3 backdrop-blur-sm sm:p-6">
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="booking-success-title"
-            aria-describedby="booking-success-description"
-            className="success-modal-card relative my-auto w-full max-w-2xl overflow-hidden rounded-3xl border border-emerald-400/25 bg-slate-900 shadow-2xl shadow-emerald-950/50"
+      {successOrder &&
+        createPortal(
+          <div
+            className="success-modal-backdrop fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/85 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setSuccessOrder(null);
+            }}
           >
-            <div className="pointer-events-none absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-emerald-500/10 to-transparent" />
-            <button
-              type="button"
-              onClick={() => setSuccessOrder(null)}
-              aria-label="Tutup konfirmasi pesanan"
-              className="absolute right-4 top-4 z-10 rounded-full border border-slate-700 bg-slate-950/70 p-2 text-slate-400 transition hover:border-slate-500 hover:text-white"
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="booking-success-title"
+              aria-describedby="booking-success-description"
+              className="success-modal-card relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-emerald-400/25 bg-slate-900 shadow-2xl shadow-emerald-950/50 sm:max-h-[85dvh] sm:max-w-lg sm:rounded-2xl"
             >
-              <X className="h-4 w-4" />
-            </button>
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-40 bg-gradient-to-b from-emerald-500/10 to-transparent" />
+              <button
+                type="button"
+                onClick={() => setSuccessOrder(null)}
+                aria-label="Tutup konfirmasi pesanan"
+                className="absolute right-3 top-3 z-10 rounded-full border border-slate-700 bg-slate-950/70 p-2 text-slate-400 transition hover:border-slate-500 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
 
-            <div className="relative max-h-[90vh] overflow-y-auto p-5 sm:p-8">
-              <div className="flex flex-col items-center text-center">
-                <span className="success-check-icon mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-emerald-400/30 bg-emerald-400/10 text-emerald-300 shadow-lg shadow-emerald-950/40">
-                  <CheckCircle2 className="h-9 w-9" />
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300">
-                  <Sparkles className="h-3 w-3" />
-                  Pesanan berhasil tersimpan
-                </span>
-                <h2
-                  id="booking-success-title"
-                  className="mt-3 text-xl font-extrabold tracking-tight text-white sm:text-2xl"
-                >
-                  Pesanan berhasil dibuat!
-                </h2>
-                <p id="booking-success-description" className="mt-1 text-sm text-slate-400">
-                  Detail pesanan Anda sudah tersimpan. Simpan kode ini untuk referensi.
-                </p>
-                <p className="mt-4 rounded-xl border border-emerald-400/20 bg-slate-950/70 px-4 py-2 font-mono text-lg font-bold tracking-wider text-emerald-300">
-                  {successOrder.order_code}
-                </p>
-              </div>
-
-              <dl className="mt-6 grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Nama Pelanggan
-                  </dt>
-                  <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
-                    {successOrder.customer_name}
-                  </dd>
-                </div>
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Mode Layanan
-                  </dt>
-                  <dd className="mt-1 text-sm font-semibold text-slate-100">
-                    {successOrder.service_mode === 'HOME_SERVICE'
-                      ? 'Home-Service (Ke Kos)'
-                      : 'Pop-Up Booth'}
-                  </dd>
-                </div>
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 sm:col-span-2">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    {successOrder.service_mode === 'HOME_SERVICE'
-                      ? 'Alamat / Patokan'
-                      : 'Lokasi Booth'}
-                  </dt>
-                  <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
-                    {successLocationAddress}
-                  </dd>
-                  <dd className="mt-1 font-mono text-xs text-slate-400">
-                    {successLocationCoordinates}
-                  </dd>
-                </div>
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Jadwal (WIB)
-                  </dt>
-                  <dd className="mt-1 text-sm font-semibold text-slate-100">
-                    {formatWibDateTime(successOrder.scheduled_at)}
-                  </dd>
-                </div>
-                <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Capster
-                  </dt>
-                  <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
-                    {successOrder.stylist_name || 'Belum ditetapkan'}
-                  </dd>
-                </div>
-                <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] p-3 sm:col-span-2">
-                  <dt className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/70">
-                    Total Biaya
-                  </dt>
-                  <dd className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
-                    <span className="text-xl font-extrabold text-emerald-300">
-                      {formatRupiah(successOrder.total_price)}
-                    </span>
-                    <span className="text-xs text-slate-400">{successPaymentLabel}</span>
-                  </dd>
-                </div>
-              </dl>
-
-              <div className="mt-6 grid gap-2 sm:grid-cols-2">
-                {stylistWhatsAppLink ? (
-                  <a
-                    href={stylistWhatsAppLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-400"
+              <header className="relative shrink-0 px-5 pb-4 pt-5 text-center sm:px-6 sm:pt-6">
+                <div className="flex flex-col items-center">
+                  <span className="success-check-icon mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-emerald-400/30 bg-emerald-400/10 text-emerald-300 shadow-lg shadow-emerald-950/40 sm:h-14 sm:w-14">
+                    <CheckCircle2 className="h-7 w-7" />
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">
+                    <Sparkles className="h-3 w-3" />
+                    Pesanan berhasil tersimpan
+                  </span>
+                  <h2
+                    id="booking-success-title"
+                    className="mt-2 text-lg font-extrabold tracking-tight text-white sm:text-xl"
                   >
-                    <MessageCircle className="h-4 w-4" />
-                    Kirim Detail ke WhatsApp
-                  </a>
-                ) : (
+                    Pesanan berhasil dibuat!
+                  </h2>
+                  <p id="booking-success-description" className="mt-1 text-xs text-slate-400 sm:text-sm">
+                    Detail pesanan Anda sudah tersimpan. Simpan kode ini untuk referensi.
+                  </p>
+                  <p className="mt-3 rounded-xl border border-emerald-400/20 bg-slate-950/70 px-4 py-1.5 font-mono text-base font-bold tracking-wider text-emerald-300 sm:text-lg">
+                    {successOrder.order_code}
+                  </p>
+                </div>
+              </header>
+
+              <div className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6">
+                <dl className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Nama Pelanggan
+                    </dt>
+                    <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
+                      {successOrder.customer_name}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Mode Layanan
+                    </dt>
+                    <dd className="mt-1 text-sm font-semibold text-slate-100">
+                      {successOrder.service_mode === 'HOME_SERVICE'
+                        ? 'Home-Service (Ke Kos)'
+                        : 'Pop-Up Booth'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 sm:col-span-2">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      {successOrder.service_mode === 'HOME_SERVICE'
+                        ? 'Alamat / Patokan'
+                        : 'Lokasi Booth'}
+                    </dt>
+                    <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
+                      {successLocationAddress}
+                    </dd>
+                    <dd className="mt-1 font-mono text-xs text-slate-400">
+                      {successLocationCoordinates}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Jadwal (WIB)
+                    </dt>
+                    <dd className="mt-1 text-sm font-semibold text-slate-100">
+                      {formatWibDateTime(successOrder.scheduled_at)}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Capster
+                    </dt>
+                    <dd className="mt-1 break-words text-sm font-semibold text-slate-100">
+                      {successOrder.stylist_name || 'Belum ditetapkan'}
+                    </dd>
+                  </div>
+                  <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/[0.06] p-3 sm:col-span-2">
+                    <dt className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/70">
+                      Total Biaya
+                    </dt>
+                    <dd className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="text-xl font-extrabold text-emerald-300">
+                        {formatRupiah(successOrder.total_price)}
+                      </span>
+                      <span className="text-xs text-slate-400">{successPaymentLabel}</span>
+                    </dd>
+                  </div>
+                </dl>
+
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-slate-800 pt-3">
+                  {businessWhatsAppLink && (
+                    <a
+                      href={businessWhatsAppLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs font-medium text-slate-400 underline decoration-slate-600 underline-offset-4 transition hover:text-emerald-300"
+                    >
+                      Konfirmasi pembayaran ke CampusCut
+                    </a>
+                  )}
                   <button
                     type="button"
-                    disabled
-                    title="Nomor WhatsApp Capster belum tersedia."
-                    className="inline-flex min-h-11 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-emerald-500/40 px-4 py-3 text-sm font-bold text-slate-950/70"
+                    onClick={() => void handleCopySummary(successOrder)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 underline decoration-slate-600 underline-offset-4 transition hover:text-emerald-300"
                   >
-                    <MessageCircle className="h-4 w-4" />
-                    Kontak Capster tidak tersedia
+                    <Copy className="h-3.5 w-3.5" />
+                    Salin ringkasan
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onGoToOrders}
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-bold text-slate-100 transition hover:border-slate-600 hover:bg-slate-700"
-                >
-                  <CalendarDays className="h-4 w-4" />
-                  Lihat Pesanan Saya
-                </button>
-                <button
-                  type="button"
-                  onClick={onStartNewBooking}
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-bold text-emerald-200 transition hover:bg-emerald-500/20 sm:col-span-2"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  Buat Pesanan Baru
-                </button>
+                  {copyFeedback && (
+                    <span role="status" className="w-full text-center text-xs text-emerald-300">
+                      {copyFeedback}
+                    </span>
+                  )}
+                  {!stylistWhatsAppLink && (
+                    <span className="w-full text-center text-xs text-amber-300">
+                      Nomor WhatsApp Capster belum tersedia pada detail pesanan.
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-                {businessWhatsAppLink && (
-                  <a
-                    href={businessWhatsAppLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs font-medium text-slate-400 underline decoration-slate-600 underline-offset-4 transition hover:text-emerald-300"
+
+              <footer className="relative shrink-0 border-t border-slate-800 bg-slate-900 px-5 py-4 pb-6 sm:px-6 sm:pb-4">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {stylistWhatsAppLink ? (
+                    <a
+                      href={stylistWhatsAppLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-400"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      Kirim ke WhatsApp
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled
+                      title="Nomor WhatsApp Capster belum tersedia."
+                      className="inline-flex min-h-11 cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-emerald-500/40 px-4 py-3 text-sm font-bold text-slate-950/70"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      WhatsApp tidak tersedia
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onGoToOrders}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-bold text-slate-100 transition hover:border-slate-600 hover:bg-slate-700"
                   >
-                    Konfirmasi pembayaran ke CampusCut
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleCopySummary(successOrder)}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 underline decoration-slate-600 underline-offset-4 transition hover:text-emerald-300"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  Salin ringkasan
-                </button>
-                {copyFeedback && (
-                  <span role="status" className="w-full text-center text-xs text-emerald-300">
-                    {copyFeedback}
-                  </span>
-                )}
-                {!stylistWhatsAppLink && (
-                  <span className="w-full text-center text-xs text-amber-300">
-                    Nomor WhatsApp Capster belum tersedia pada detail pesanan.
-                  </span>
-                )}
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
+                    <CalendarDays className="h-4 w-4" />
+                    Lihat Pesanan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onStartNewBooking}
+                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-bold text-emerald-200 transition hover:bg-emerald-500/20 sm:col-span-2"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Tutup / Pesan Lagi
+                  </button>
+                </div>
+              </footer>
+            </section>
+          </div>,
+          document.body
+        )}
 
       <div className="grid min-w-0 gap-6 lg:grid-cols-12">
         {/* Form Pesanan */}
